@@ -103,7 +103,8 @@ function pfStringify(value) {
 // 版本一致 → 跳过 $.evalFile 直接调用函数(省掉每次重载 28KB 脚本);
 // 不一致/不存在 → 强制重载一次。这样开发期改完 JSX 无需重启 AI。
 // v7.2: 仅随版本号递增(本版为面板文案一致化,检测逻辑与返回结构零改动)。
-var PF_BUILD = "8.7.6";
+// v8.14: PF_BUILD 随修复递增(hover 色块坐标顺序修正,见 pfHoverMark)。
+var PF_BUILD = "8.14";
 
 var PT2MM = 0.3527777778;     // 1 pt = 0.3528 mm
 var MAX_SCAN = 3000;          // 每类对象最多扫描数量(防大卡死)
@@ -298,6 +299,116 @@ function pfReturn(res) {
 }
 
 // ============================================================
+// v8.11: 分辨率列表悬停色块 —— 按检查时记录的坐标,临时画一个半透明矩形
+// ============================================================
+// 不用持久 id/选中对象: AI 的 PageItem 没有可靠 id,而色块只需覆盖坐标位置。
+// 色块创建在文档层最上方,不受剪切蒙版裁切 —— 正是"看这张图在哪"的效果。
+var PF_HOVER_NAME = "__PF_HOVER_RECT__";
+var PF_HOVER_SEQ = 0; // 前端请求序号;小的(过期)请求直接丢弃,防鼠标快速划过时回调乱序
+
+// 清残留(重新检查 / 动作执行 / 面板卸载时调用;失败静默)
+// seq 省略 = 内部强制清理;给了则丢弃比当前序号更早的请求
+function pfClearHoverMark(seq) {
+  if (seq !== undefined && seq !== null && seq !== "") {
+    var sq = Number(seq);
+    if (!isNaN(sq)) {
+      if (sq < PF_HOVER_SEQ) return pfReturn({ ok: true, stale: true });
+      PF_HOVER_SEQ = sq;
+    }
+  }
+  try {
+    var items = app.activeDocument.pageItems;
+    for (var i = items.length - 1; i >= 0; i--) {
+      try { if (items[i].name === PF_HOVER_NAME) items[i].remove(); } catch (eOne) {}
+    }
+    try { app.redraw(); } catch (eR0) {}
+  } catch (e0) {}
+  return pfReturn({ ok: true });
+}
+
+// v8.12: 诊断包装 —— 把每次 hover 调用结果写到 %TEMP%/pf_hover_diag.txt,
+//   便于排查"鼠标移上去没反应"(结果用 base64 记录,排障时可解码看 ok/error)。
+function pfHoverMark(bounds, kind, seq) {
+  var out = pfHoverMarkImpl(bounds, kind, seq);
+  try {
+    var f = new File(Folder.temp.fsName + "/pf_hover_diag.txt");
+    f.open("w");
+    f.write("ts=" + new Date().toString() + "\n");
+    f.write("build=" + PF_BUILD + " seq=" + seq + " kind=" + kind + " bounds=" + String(bounds) + "\n");
+    f.write("result=" + out + "\n");
+    f.close();
+  } catch (eDiag) {}
+  return out;
+}
+
+// v8.14: bounds 是 AI 原生 visibleBounds = [left, top, right, bottom](Y 轴向上,top > bottom)。
+//   旧版注释误写成 [top,left,bottom,right] 并按 bot>top 校验 ⇒ 每次都判"图片位置无效",
+//   色块从未创建。现按原生顺序解析,rectangle(top,left,w,h) 中 h = top-bot。
+// kind = "low"(红) / "high"(黄);seq = 前端请求序号
+function pfHoverMarkImpl(bounds, kind, seq) {
+  var res = { ok: false };
+  if (seq !== undefined && seq !== null && seq !== "") {
+    var s = Number(seq);
+    if (!isNaN(s)) {
+      if (s < PF_HOVER_SEQ) return pfReturn({ ok: true, stale: true });
+      PF_HOVER_SEQ = s;
+    }
+  }
+  try {
+    if (app.documents.length === 0) { res.error = "当前没有打开的文档。"; return pfReturn(res); }
+    pfClearHoverMark(); // 同一时刻只保留一个色块
+    var doc = app.activeDocument;
+    var left = Number(bounds[0]), top = Number(bounds[1]);
+    var right = Number(bounds[2]), bot = Number(bounds[3]);
+    if (!(right > left && top > bot)) { res.error = "图片位置无效。"; return pfReturn(res); }
+    // 活动图层锁定/隐藏时,退到任一未锁定且可见的图层;坐标是文档全局的,放哪层都能覆盖目标
+    // 找一个可绘制图层;全锁定时临时解锁活动图层(画完恢复),不因锁定而静默失败
+    var ly = null, unlockTmp = null;
+    try { ly = doc.activeLayer; } catch (eL0) {}
+    if (!ly || ly.locked || !ly.visible) {
+      var lys = doc.layers;
+      for (var li = 0; li < lys.length; li++) {
+        try { if (!lys[li].locked && lys[li].visible) { ly = lys[li]; break; } } catch (eL1) {}
+      }
+      if (!ly) ly = doc.activeLayer;
+    }
+    if (!ly) { res.error = "没有可绘制的图层。"; return pfReturn(res); }
+    if (ly.locked) { try { ly.locked = false; unlockTmp = ly; } catch (eU) {} }
+    var rect = null;
+    try { rect = ly.pathItems.rectangle(top, left, right - left, top - bot); }
+    catch (eRect) { res.error = "创建色块失败: " + String(eRect); return pfReturn(res); }
+    rect.name = PF_HOVER_NAME;
+    rect.stroked = false;
+    rect.opacity = 45;
+    // v8.12: 颜色必须匹配文档色彩空间 —— CMYKColor 填进 RGB 文档会抛错,
+    //   这是此前"点了没反应"的最可能原因(错误被前端空回调吞掉)。
+    var col = null;
+    try {
+      if (doc.documentColorSpace === DocumentColorSpace.RGB) {
+        col = new RGBColor();
+        if (kind === "high") { col.red = 255; col.green = 200; col.blue = 0; }
+        else { col.red = 255; col.green = 60; col.blue = 60; }
+      } else {
+        col = new CMYKColor();
+        if (kind === "high") { col.cyan = 0; col.magenta = 12; col.yellow = 95; col.black = 0; }
+        else { col.cyan = 0; col.magenta = 100; col.yellow = 100; col.black = 0; }
+      }
+      rect.fillColor = col;
+    } catch (eCol) {
+      try { var cg = new CMYKColor(); cg.cyan = 0; cg.magenta = 0; cg.yellow = 0; cg.black = 40; rect.fillColor = cg; } catch (eCol2) {}
+    }
+    try { rect.zOrder(ZOrderMethod.BRINGTOFRONT); } catch (eZ) {}
+    if (unlockTmp) { try { unlockTmp.locked = true; } catch (eRelock) {} }
+    // 关键: CEP 面板操作时 AI 窗口可能不是活动窗口,不强制重绘就看不到色块
+    try { app.redraw(); } catch (eR) {}
+    res.ok = true;
+  } catch (err) {
+    res.error = "显示色块失败: " + String(err);
+  }
+  return pfReturn(res);
+}
+
+// ============================================================
 // 字体可用性探测(全局,跨多次检查复用)
 // v8.5 起: 由"全表快照"改为"**按需探测**"为主。
 //   背景: app.textFonts 可能上千条,旧实现在重建时逐条读 name+family+style
@@ -485,6 +596,25 @@ function pfEvery(col, limit, fn) {
   return true;
 }
 
+// v8.8: 有效 PPI = 72 / 矩阵基向量模长(与旋转/斜切角度无关)。
+//   原为 runPreflight 内部函数(仅卡⑤用),现提出顶层 —— 检查(resoCheck)与
+//   "降到 600"动作(pfResampleImages)共用同一口径,避免两处实现漂移。
+var PF_RESO_HIGH = 610; // 有效 PPI 超过此值才纳入"降到 600"处理(600~610 容差不动,重采样有 ±1 舍入)
+function pfPpiOf(item) {
+  try {
+    var m = item.matrix;
+    // 缩放因子取矩阵基向量模长: x轴→(A,B), y轴→(C,D)。
+    // 旧实现只看 A/D 轴向分量,旋转45°时真实 212ppi 会被高估成约 300ppi 判为达标(漏检);
+    // 模长与旋转/斜切角度无关,任意角度下结果稳定(v3.3 修正)
+    var sx = Math.sqrt(m.mValueA * m.mValueA + m.mValueB * m.mValueB);
+    var sy = Math.sqrt(m.mValueC * m.mValueC + m.mValueD * m.mValueD);
+    if (sx < 0.0001 || sy < 0.0001) return -1;
+    // v8.1: 返回**原值**(不再 Math.round)。旧版在这里提前取整,299.6ppi 被当成 300
+    //   ⇒ 恰好卡在阈值上时判为"达标"而漏报;改由前端显示时再取整(与油墨总量同一口径)。
+    return Math.min(72 / sx, 72 / sy); // 取较小值,保守
+  } catch (e) { return -1; }
+}
+
 function runPreflight(c1, c2, c3, c4, c5, c6) {
   var res = { ok: false };
   try {
@@ -502,6 +632,7 @@ function runPreflight(c1, c2, c3, c4, c5, c6) {
       return pfReturn(res);
     }
     var doc = app.activeDocument;
+    pfClearHoverMark(); // v8.11: 重新检查时清掉上一轮残留的 hover 色块
     res.ok = true;
     res.docName = doc.name;
     try { res.docPath = doc.path.fsName; } catch (e0) { res.docPath = "(文档尚未保存)"; }
@@ -782,35 +913,38 @@ function runPreflight(c1, c2, c3, c4, c5, c6) {
 
     // 有效 PPI = 72 / 矩阵基向量模长(与旋转/斜切角度无关)
     var RESO_MIN = 300;
-    var reso = { total: 0, lowCount: 0, okCount: 0, samples: [], truncated: false };
-
-    function ppiOf(item) {
-      try {
-        var m = item.matrix;
-        // 缩放因子取矩阵基向量模长: x轴→(A,B), y轴→(C,D)。
-        // 旧实现只看 A/D 轴向分量,旋转45°时真实 212ppi 会被高估成约 300ppi 判为达标(漏检);
-        // 模长与旋转/斜切角度无关,任意角度下结果稳定(v3.3 修正)
-        var sx = Math.sqrt(m.mValueA * m.mValueA + m.mValueB * m.mValueB);
-        var sy = Math.sqrt(m.mValueC * m.mValueC + m.mValueD * m.mValueD);
-        if (sx < 0.0001 || sy < 0.0001) return -1;
-        // v8.1: 返回**原值**(不再 Math.round)。旧版在这里提前取整,299.6ppi 被当成 300
-        //   ⇒ 恰好卡在阈值上时判为"达标"而漏报;改由前端显示时再取整(与油墨总量同一口径)。
-        return Math.min(72 / sx, 72 / sy); // 取较小值,保守
-      } catch (e) { return -1; }
-    }
+    // v8.11: highSamples = >610 的前 5 张(按 ppi 从高到低),供文件名列表 + hover 色块用
+    var reso = { total: 0, lowCount: 0, okCount: 0, highCount: 0, samples: [], highSamples: [], truncated: false };
 
     function resoCheck(item, label) {
-      var ppi = ppiOf(item);
+      var ppi = pfPpiOf(item); // v8.8: 提取为顶层 pfPpiOf(检查与降采样动作共用)
       if (ppi < 0) return;
       reso.total++;
+      // v8.11: 记坐标用于 hover 色块;AI visibleBounds = [left,top,right,bottom](Y 向上)
+      var rec = { name: label, ppi: ppi };
+      try {
+        var vb = item.visibleBounds;
+        if (vb && vb.length === 4) rec.bounds = [vb[0], vb[1], vb[2], vb[3]];
+      } catch (eB) {}
       if (ppi < RESO_MIN) {
         reso.lowCount++;
         // v5.19: 15→8; v6.5: →5(列表统一"仅列前 5")
         // v7.9: 只留**分辨率最低的 5 张**,并按 ppi 从低到高排好(原来取的是文档里最先遇到的 5 张)
         //   这里用递增序号做 key ⇒ 不去重(每张图各占一条;同图重复置入也各自可见)
-        pfSampleAddTop(reso.samples, { name: label, ppi: ppi }, "r" + reso.total, 5, "ppi", 1);
+        pfSampleAddTop(reso.samples, rec, "r" + reso.total, 5, "ppi", 1);
       } else {
         reso.okCount++;
+        // v8.8: 可见嵌入图有效 PPI > 610 ⇒ 计入"降到 600"清单(卡⑤徽标+按钮的数据源)。
+        //   链接图(PlacedItem)按口径不计 —— 动作只处理嵌入图。
+        if (ppi > PF_RESO_HIGH) {
+          try {
+            if (item.typename === "RasterItem") {
+              reso.highCount++;
+              // v8.11: 同口径的 5 条明细;dir=-1 取 ppi 最高(最占空间的)5 张
+              pfSampleAddTop(reso.highSamples, rec, "rh" + reso.total, 5, "ppi", -1);
+            }
+          } catch (eHc) {}
+        }
       }
     }
 
@@ -1502,6 +1636,7 @@ function pfEmbedAll() {
   try {
     if (app.documents.length === 0) { res.error = "当前没有打开的文档。"; return pfReturn(res); }
     var doc = app.activeDocument;
+    pfClearHoverMark(); // v8.11: 执行动作前清掉 hover 色块
 
     var pls = doc.placedItems;
     var done = 0, failed = 0, flattened = 0;
@@ -1552,6 +1687,288 @@ function pfEmbedAll() {
   } catch (err) {
     res.ok = false;
     res.error = "嵌入失败: " + String(err);
+  }
+  return pfReturn(res);
+}
+
+// ============================================================
+// v8.8: 降到 600 DPI —— 把"有效 PPI > 610 的可见嵌入图"按 600dpi 重采样
+// ============================================================
+// 口径(用户拍板): ① 只处理嵌入图(RasterItem),链接图不动(否则 embed 断链);
+//                 ② 只处理可见(隐藏图层/隐藏组/隐藏对象整棵跳过,与预检一致);
+//                 ③ 有效 PPI > 610 才动(600~610 容差,重采样有 ±1 舍入);
+//                 ④ 参数写死不弹窗: 600dpi / 透明背景 / 消除锯齿 / 专色转印刷色。
+// 实现: 复用 pfEmbedAll 已验证的 doc.rasterize + RasterizeOptions 路径;
+//       栅格化后新对象的堆叠位置因版本而异 —— 防御式放回原前后顺序
+//       (记原 index 与"后一个对象",新对象不在原位则 PLACEBEFORE 挪回)。
+// v8.9/v8.10 修复"剪切蒙版里的图跑到蒙版外"(真机复现):
+//   ① v8.9 已修: doc.rasterize 返回对象可能落在图层顶层而非原容器;加了归位、
+//      计数上报与锁定容器解锁。但真机仍有逃逸 ——
+//   ② v8.10 找到残留根因(关键): PLACEATBEGINNING 在 Illustrator 里是**组顶层**
+//      (z-order 最前),而剪切蒙版路径必须位于组内最顶层。把图片放到组顶层 =
+//      放到蒙版路径之上 = 图片不再被裁切,视觉上就是"跑出蒙版"。
+//      触发条件: refNext 锚失效,或原图是组内最后一项(单图剪切组常如此)⇒
+//      refNext=null ⇒ 直接走 PLACEATBEGINNING ⇒ 必逃逸。v8.9 注释"蒙版路径在
+//      组首,原图随后"把 z-order 方向搞反了。
+//   ③ 另两处加剧误判:
+//      (a) 跨桥 === 偶发失配时 pfInPar 误判"已归位",跳过真正的 move;
+//      (b) 单图剪切组里原图与蒙版路径的类型/bounds 不同,bounds 兜底可用于
+//          定位 idx,但**不能**用于判定 ni 是否归位(原图未删时 bounds 与新图全等),
+//          否则会把"根本没归位"误判为成功。
+//   ④ v8.10 修复:
+//      (a) 对象身份比对统一改 toSpecifier() 字符串(跨桥稳定),不依赖 ===;
+//      (b) 剪切组内归位**放弃 refNext 锚,一律 PLACEATEND(组底)** —— 组底必在
+//          蒙版路径之下,必定被裁切;多图组牺牲叠放次序但绝不逃逸;
+//      (c) 非剪切组兜底也改 PLACEATEND,不再把对象顶到组首;
+//      (d) 归位后再次校验在组内,失败计入 res.maskFixFailed 并点名上报。
+function pfResampleImages() {
+  var res = { ok: false };
+  try {
+    if (app.documents.length === 0) { res.error = "当前没有打开的文档。"; return pfReturn(res); }
+    var doc = app.activeDocument;
+    pfClearHoverMark(); // v8.11: 执行动作前清掉 hover 色块
+
+    // ---- 收集目标: 可见层级里的 RasterItem 且有效 PPI > PF_RESO_HIGH ----
+    var targets = [];
+    function walkResItems(list) {
+      var lim = list.length; // v8.8: 长度提到循环外(v8.7.4 同款优化)
+      for (var i = 0; i < lim; i++) {
+        var it = list[i];
+        var hid = false;
+        try { if (it.hidden === true) hid = true; } catch (eR1) {}
+        if (hid) continue;
+        var tn = "";
+        try { tn = it.typename; } catch (eR2) {}
+        if (tn === "GroupItem") {
+          try { walkResItems(it.pageItems); } catch (eR3) {} // 隐藏组上面已 continue,组内照常下钻(含剪切组)
+          continue;
+        }
+        if (tn !== "RasterItem") continue; // 符号/矢量/文字等一律不动
+        var ppi = pfPpiOf(it);
+        if (ppi > PF_RESO_HIGH) targets.push(it);
+      }
+    }
+    function walkResLayers(lyList) {
+      var lim = lyList.length;
+      for (var li = 0; li < lim; li++) {
+        var ly = lyList[li];
+        var vis = true;
+        try { if (ly.visible === false) vis = false; } catch (eR4) { vis = false; }
+        if (!vis) continue;
+        try { walkResItems(ly.pageItems); } catch (eR5) {}
+        try { walkResLayers(ly.layers); } catch (eR6) {}
+      }
+    }
+    walkResLayers(doc.layers);
+
+    // v8.10: 跨桥对象身份比对 —— ExtendScript 的 === 对同一底层对象偶发返回 false。
+    //   toSpecifier() 返回的标识串稳定,用它兜底;不要用 bounds 判身份
+    //   (新栅格图与其源图 bounds 完全相同,会把"没归位"误判为"已归位")。
+    function pfSame(a, b) {
+      if (a === b) return true;
+      try {
+        var sa = String(a.toSpecifier()), sb = String(b.toSpecifier());
+        if (sa !== "" && sa === sb) return true;
+      } catch (eS) {}
+      return false;
+    }
+
+    // v8.9: 在剪切组里找不到对象时的兜底定位(身份比对失配时):
+    //   按 typename + geometricBounds 四值全等匹配。仅用于 rasterize 前找 idx,
+    //   那时 ni 尚不存在,不会与源图混淆。
+    function pfFindInPar(par, it) {
+      try {
+        var gb = it.geometricBounds, pl = par.pageItems;
+        for (var i = 0; i < pl.length; i++) {
+          var o = pl[i];
+          try {
+            if (o.typename === it.typename) {
+              var og = o.geometricBounds;
+              if (og[0] === gb[0] && og[1] === gb[1] && og[2] === gb[2] && og[3] === gb[3]) return i;
+            }
+          } catch (eF1) {}
+        }
+      } catch (eF0) {}
+      return -1;
+    }
+
+    // v8.10: ni 是否已在 par 内 —— 只用身份比对(=== + toSpecifier 兜底),
+    //   绝不引入 bounds 兜底: 源图未删干净时 bounds 与新图全等,会掩盖逃逸。
+    function pfInPar(par, ni) {
+      try { if (pfSame(ni.parent, par)) return true; } catch (eI0) {}
+      try {
+        var plI = par.pageItems;
+        for (var iI = 0; iI < plI.length; iI++) {
+          try { if (pfSame(plI[iI], ni)) return true; } catch (eI1) {}
+        }
+      } catch (eI2) {}
+      return false;
+    }
+
+    // v8.9: 图是否处于某个剪切组的裁剪范围内 —— 沿 parent 链找任意祖先
+    //   GroupItem.clipped === true(覆盖"剪切组 > 子组 > 图"的嵌套,
+    //   只看直接父容器会漏掉深层嵌套的图)。
+    function pfInsideClip(it) {
+      var p = null;
+      try { p = it.parent; } catch (eC1) { return false; }
+      var gd = 0;
+      while (p && gd++ < 40) {
+        try {
+          if (p.typename === "GroupItem" && p.clipped === true) return true;
+        } catch (eC2) {}
+        try { if (p.typename === "Document") return false; } catch (eC3) {}
+        try { p = p.parent; } catch (eC4) { return false; }
+      }
+      return false;
+    }
+
+    // v8.10: 强制把新栅格图放回原容器(含剪切组),返回 true=已确认在 par 内。
+    //   ★ 剪切组内一律 PLACEATEND(组底): Illustrator 的 PLACEATBEGINNING 是
+    //     **组顶层**(z-order 最前),蒙版路径恰在组顶层 —— 把图放到组顶就等于
+    //     跳出蒙版(v8.9 逃逸真因)。组底必在蒙版之下,必定被裁切;多图组牺牲
+    //     叠放次序但绝不逃逸。即使 rasterize 已把 ni 放进组内也要重放,
+    //     因为它可能正好落在蒙版路径之上。
+    //   非剪切组: 先在组内则不动;否则按 refNext 锚放回,锚失效退化 PLACEATEND。
+    //   每次 move 后都用 pfInPar 验证,结束后恢复原锁定状态。
+    function pfPlaceBack(ni, par, refNext, inClip) {
+      if (!ni || !par) return false;
+      if (!inClip) { try { if (pfInPar(par, ni)) return true; } catch (eP0) {} }
+      // 记录沿途锁定状态 → 解锁(容器锁定时 move 必抛错)
+      var lockedChain = [];
+      try {
+        if (par.locked === true) { lockedChain.push(par); par.locked = false; }
+      } catch (eL0) {}
+      try {
+        var pp = par.parent, gd = 0;
+        while (pp && gd++ < 8) {
+          try {
+            if (pp.typename === "Layer" && pp.locked === true) {
+              lockedChain.push(pp);
+              pp.locked = false;
+            }
+          } catch (eL1) {}
+          try { pp = pp.parent; } catch (eL2) { break; }
+        }
+      } catch (eL3) {}
+      var ok = false;
+      if (inClip) {
+        // 剪切组内不使用 refNext 锚: 锚本身可能就是蒙版路径,PLACEBEFORE 它
+        // 同样会把图放到蒙版之上。无条件垫底,保证被裁切。
+        try {
+          ni.move(par, ElementPlacement.PLACEATEND);
+          ok = pfInPar(par, ni);
+        } catch (eMvC) {}
+      } else {
+        if (refNext) {
+          try {
+            ni.move(par, ElementPlacement.PLACEBEFORE, refNext);
+            ok = pfInPar(par, ni);
+          } catch (eMv) { /* 锚失效 → 落到下面的兜底 */ }
+        }
+        if (!ok) {
+          try {
+            ni.move(par, ElementPlacement.PLACEATEND);
+            ok = pfInPar(par, ni);
+          } catch (eMv2) {}
+        }
+      }
+      // 恢复原锁定状态(无论 move 成败;失败时保持锁定,由上报提示用户手动处理)
+      for (var lk = 0; lk < lockedChain.length; lk++) {
+        try { lockedChain[lk].locked = true; } catch (eL4) {}
+      }
+      return ok;
+    }
+
+    // ---- 逐张重采样 ----
+    var done = 0, failed = 0, maskFixFailed = 0, clipCount = 0;
+    var failedNames = [], maskFailNames = [];
+    for (var t = 0; t < targets.length; t++) {
+      var it = targets[t];
+      var nm = "";
+      try { nm = String(it.name); } catch (eN) {}
+      if (!nm || nm === "") nm = "(嵌入图" + (t + 1) + ")";
+
+      // 栅格化前记: 父容器 + 原 index + "后一个对象"(放回原位的锚) + 是否蒙版内
+      var par = null, idx = -1, refNext = null, inClip = false;
+      try {
+        par = it.parent;
+        inClip = pfInsideClip(it); // v8.9: 沿祖先链判,嵌套子组里的图也算蒙版内
+        var pl = par.pageItems, plim = pl.length;
+        for (var z = 0; z < plim; z++) {
+          try { if (pfSame(pl[z], it)) { idx = z; break; } } catch (eZ0) { continue; }
+        }
+        if (idx < 0) idx = pfFindInPar(par, it); // v8.9: 身份比对失配 → bounds 兜底
+        if (idx >= 0 && idx + 1 < plim) refNext = pl[idx + 1];
+      } catch (eP) {}
+
+      var ni = null;
+      try {
+        var ro = new RasterizeOptions();
+        ro.resolution = 600;
+        ro.colorModel = RasterizationColorModel.DEFAULTCOLORMODEL;
+        ro.transparency = true;                            // 保留透明区域(对话框"背景: 透明")
+        ro.antiAliasingMethod = AntiAliasingMethod.ARTOPTIMIZED;
+        ro.convertSpotColors = true;                       // 专色转印刷色(脚本无法保留,与对话框默认一致)
+        ro.includeLayers = false;
+        ro.padding = 0.0;
+        ro.artBoardClipping = false;                       // v8.8.1: 关闭"裁到画板" —— 不关会以画板为范围补透明边
+        // v8.8.1: 范围必须显式传**图片自身边界** —— 传 null 时 AI 默认取画板范围,
+        //   每张图都被栅格化成"画板大的透明画布"(实测: 定界框=画板、四周多透明像素)。
+        //   一键嵌入那边传 null 是整页 PDF 铺满画板,歪打正着;原位降采样必须用自身 bounds。
+        ni = doc.rasterize(it, it.geometricBounds, ro); // 与 pfEmbedAll 同一 API;返回新栅格图
+      } catch (eRz) {
+        failed++; failedNames.push(nm);
+        continue;
+      }
+
+      // 防御①: 部分版本原对象不会被自动移除 —— 还在就删(已删则抛错忽略)
+      try { it.remove(); } catch (eRm) {}
+
+      // 防御②(v8.9 重写): 校验+强制放回原容器,失败计数上报,绝不静默
+      var back = pfPlaceBack(ni, par, refNext, inClip);
+      if (!back && inClip) {
+        // 蒙版内图片且没放回去 —— 再试一次纯垫底,仍失败才点名
+        back = pfPlaceBack(ni, par, null, true);
+      }
+      if (inClip) {
+        clipCount++;
+        if (!back) { maskFixFailed++; maskFailNames.push(nm); }
+      }
+
+      // 非剪切组内也尽力恢复原 z 序(锚可用且当前不在原位时;失败不计数——
+      // 纯图层内的 z 序漂移只影响叠放次序,不影响可见范围,与蒙版逃逸性质不同)
+      if (!inClip && back && refNext) {
+        try {
+          var pls2 = par.pageItems, p2 = pls2.length, curIdx = -1;
+          for (var z2 = 0; z2 < p2; z2++) { try { if (pfSame(pls2[z2], ni)) { curIdx = z2; break; } } catch (eZ1) {} }
+          var atRight = (curIdx === idx) || (curIdx >= 0 && curIdx + 1 < p2 && pfSame(pls2[curIdx + 1], refNext));
+          if (!atRight) ni.move(par, ElementPlacement.PLACEBEFORE, refNext);
+        } catch (eMv3) {}
+      }
+      done++;
+    }
+
+    try { app.redraw(); } catch (eDr) {}
+    res.ok = true;
+    res.found = targets.length;
+    res.done = done;
+    res.failed = failed;
+    res.failedNames = failedNames;
+    // v8.9: 剪切蒙版口径上报 —— 面板提示"蒙版内 N 张"与逃逸名单(maskFixed 保留为
+    //   "已确认放回"计数,= clipCount - maskFixFailed,消息里不再单独列)
+    res.clipCount = clipCount;
+    res.maskFixed = clipCount - maskFixFailed;
+    res.maskFixFailed = maskFixFailed;
+    res.maskFailNames = maskFailNames;
+    res.message = "已按 600dpi 重采样 " + done + " 张图片(画面位置不变,像素变少)。" +
+      (clipCount > 0 ? " 其中 " + clipCount + " 张位于剪切蒙版内" +
+        (maskFixFailed > 0 ? "" : ",已全部放回原蒙版。") : "") +
+      (maskFixFailed > 0 ? " ⚠ " + maskFixFailed + " 张未能放回原蒙版:" + maskFailNames.join("、") +
+        " —— 请手动移回(或撤销后重试)。" : "") +
+      (failed > 0 ? " 失败 " + failed + " 张:" + failedNames.join("、") + "。" : "");
+  } catch (err) {
+    res.ok = false;
+    res.error = "降采样失败: " + String(err);
   }
   return pfReturn(res);
 }

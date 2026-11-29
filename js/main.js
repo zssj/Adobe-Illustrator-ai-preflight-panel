@@ -2,11 +2,11 @@
 (function () {
   "use strict";
 
-  var JS_BUILD = "20260929-8";
+  var JS_BUILD = "20261129-6";
   // 必须与 jsx/preflight.jsx 里的 PF_BUILD 保持一致。
   // JSX 每次返回都会带上它的构建号,前端据此判断 ExtendScript 引擎里
   // 加载的是不是当前版本 —— 不一致就强制 $.evalFile 重载(见 execJsx)。
-  var JSX_BUILD = "8.7.6";
+  var JSX_BUILD = "8.14";
 
   // 全局错误捕获: 把任何未捕获异常显示到面板,便于定位"空白"问题
   window.onerror = function (msg, url, line, col) {
@@ -545,7 +545,8 @@
       : offCard("图片嵌入");
 
     // ===== 5. 图片分辨率 =====
-    var rs = d.resolution || { total: 0, lowCount: 0, okCount: 0, samples: [], truncated: false };
+    var rs = d.resolution || { total: 0, lowCount: 0, okCount: 0, highCount: 0, samples: [], highSamples: [], truncated: false };
+    var rsHigh = rs.highCount || 0; // v8.8: 有效 PPI > 610 的可见嵌入图(降到 600 的候选)
     var rsLevel = rs.lowCount > 0 ? "warn" : "ok";
     var rsHtml = "";
     if (rs.total === 0) {
@@ -554,24 +555,42 @@
       // v7.0: 截断提示与汇总行同一行、右对齐
       var rsHint = (rs.lowCount > rs.samples.length) ? "仅列出前 5 张" : "";
       rsHtml = rowHead("共 <b>" + rs.total + "</b> 张图片 · 达标 <b class='good'>" + rs.okCount + "</b> 张 · <300ppi <b class='" +
-        (rs.lowCount ? "warn-t" : "") + "'>" + rs.lowCount + "</b> 张", rsHint);
+        (rs.lowCount ? "warn-t" : "") + "'>" + rs.lowCount + "</b> 张" +
+        (rsHigh > 0 ? " · >610ppi <b>" + rsHigh + "</b> 张" : ""), rsHint);
+      // v8.11: 两张清单共用渲染;有 bounds 的条目悬停时在 AI 画面画临时色块
+      var resLi = function (s, kind) {
+        var full = decodeImgName(s.name);
+        var shown = truncName(full, 34);
+        var ppiShow = (typeof s.ppi === "number" && isFinite(s.ppi)) ? Math.round(s.ppi) : s.ppi;
+        var b = s.bounds;
+        var cls = b && b.length === 4 ? 'class="trunc hover-mark" data-bounds="' + b.join(",") + '" data-kind="' + kind + '"'
+          : 'class="trunc"';
+        return '<li ' + cls + ' title="' + esc(full) + '">' + esc(shown) + " — " + ppiShow + " ppi</li>";
+      };
       if (rs.samples.length) {
         // v5.0: 文件名先 URL 解码再截断显示;完整名放 title(悬停可查)
-        rsHtml += '<ul class="list">' + rs.samples.map(function (s) {
-          var full = decodeImgName(s.name);
-          var shown = truncName(full, 34);
-          // v8.2: jsx 的 ppiOf 返回**原值**(带小数,为的是卡 300 阈值时不误判),显示时统一取整
-          //   —— 与油墨 total 同一口径(jsx 传原值 / 前端 Math.round)。
-          //   旧版(≤v8.1)这里直接输出 s.ppi ⇒ 面板上出现 "170.776863599299 ppi" 这种长小数。
-          var ppiShow = (typeof s.ppi === "number" && isFinite(s.ppi)) ? Math.round(s.ppi) : s.ppi;
-          return '<li class="trunc" title="' + esc(full) + '">' + esc(shown) + " — " + ppiShow + " ppi</li>";
-        }).join("") + "</ul>";
+        rsHtml += '<div class="dim">低于 300 DPI（悬停文件名可在画面显示色块）：</div>';
+        rsHtml += '<ul class="list">' + rs.samples.map(function (s) { return resLi(s, "low"); }).join("") + "</ul>";
+      }
+      // v8.11: >610 的明细(ppi 最高的 5 张)+ 剩余张数
+      var hs = rs.highSamples || [];
+      if (hs.length) {
+        rsHtml += '<div class="dim">高于 600 DPI：</div>';
+        rsHtml += '<ul class="list">' + hs.map(function (s) { return resLi(s, "high"); }).join("") + "</ul>";
+        if (rsHigh > hs.length) rsHtml += '<div class="dim">(还有 ' + (rsHigh - hs.length) + " 张)</div>";
       }
       // v6.9: 样本截断提示按用户要求删除
       if (rs.truncated) rsHtml += '<div class="dim">(仅扫描前 3000 张)</div>';
       // v5.18: "低于 300ppi…建议更换高清图源"提示灰字按用户要求移除
+      // v8.8: 有 >610ppi 的可见嵌入图时出现"降到 600 DPI"按钮(只处理嵌入图/可见/阈值 610)
+      if (rsHigh > 0) {
+        rsHtml += '<div class="action-row"><button class="btn-action" id="btnResample">降到 600 DPI</button></div>';
+      }
     }
-    html += scanCk[4] ? card("图片分辨率", rsLevel, rs.lowCount > 0 ? "有 " + rs.lowCount + " 张偏低" : "全部达标", rsHtml)
+    // v8.8: 徽标优先级: 偏低(印刷风险) > 超610(仅文件偏大) > 达标
+    var rsChip = rs.lowCount > 0 ? ("有 " + rs.lowCount + " 张偏低")
+      : (rsHigh > 0 ? ("超610: " + rsHigh + " 张") : "全部达标");
+    html += scanCk[4] ? card("图片分辨率", rsLevel, rsChip, rsHtml)
       : offCard("图片分辨率");
 
     // ===== 6. 油墨 · 描边粗细 (v6.2: 方案 B —— 按"问题类型"分块,标题统一) =====
@@ -805,7 +824,13 @@
       if (data && data.ok) {
         // v7.1: 不再"成功词 + 详情"两句并排(原为"转曲完成。 已转曲 5 个文本框。")——
         // 有 jsx 详情就只用详情,没有才退回成功词
-        showNotice(data.message || successMsg || "操作完成");
+        // v8.9: "未能放回原蒙版"是必须让用户看到的警报 —— 走红色错误条而不是
+        // 5 秒即逝的绿色提示条(错误条不会自动消失,还在结果渲染前展示)。
+        if (data && data.maskFixFailed > 0) {
+          showError(data.message || successMsg || "操作完成,但部分图片未能放回原蒙版。");
+        } else {
+          showNotice(data.message || successMsg || "操作完成");
+        }
       } else {
         showError((data && data.error) ? data.error
           : ("操作失败。返回: " + String(raw).substring(0, 120)));
@@ -889,11 +914,75 @@
     });
   }
 
+  // v8.8: 降到 600 DPI —— 把有效 PPI > 610 的可见嵌入图按 600dpi 重采样。
+  //   范围与阈值是 jsx 端定死的口径(嵌入图/可见/>610),确认框只是告知与拦截。
+  //   v8.9: 补充剪切蒙版说明 —— jsx 会把蒙版内的图放回原蒙版,失败会点名警告。
+  function onResample() {
+    customConfirm("将把文档中有效 DPI 超过 610 的可见嵌入图重采样为 600 DPI。" +
+      "\n画面大小与位置不变、像素变少;RGB 图会转为 CMYK;透明区域保留。" +
+      "\n剪切蒙版内的图片会自动放回原蒙版。" +
+      "\n链接图与隐藏图不受影响。处理前建议先保存文件。" +
+      "\n此操作需逐步撤销(Ctrl+Z),确定继续?", function () {
+      execAction("pfResampleImages();", "降采样完成。");
+    });
+  }
+
   // 事件委托: 处理动态生成的按钮
   document.addEventListener("click", function (e) {
     var t = e.target;
     if (t && t.id === "btnOutline") onOutline();
     else if (t && t.id === "btnEmbed") onEmbed();
+    else if (t && t.id === "btnResample") onResample();
+  });
+
+  // v8.11: 分辨率清单悬停色块 —— 按检查时记录的 bounds 在 AI 画面画临时半透明矩形。
+  // 只画色块:不选中对象、不移动视图、不改用户当前选择。
+  var hoverSeq = 0, hoverTimer = null, hoverLast = null;
+  function closestHoverLi(el) {
+    while (el && el !== document) {
+      if (el.nodeType === 1 && el.className &&
+          String(el.className).indexOf("hover-mark") >= 0) return el;
+      el = el.parentNode;
+    }
+    return null;
+  }
+  var hoverErrShown = false; // v8.12: 失败只提示一次,避免刷屏
+  function showHoverMark(li) {
+    var raw = li.getAttribute("data-bounds");
+    if (!raw) return;
+    var seq = ++hoverSeq;
+    var kind = li.getAttribute("data-kind") === "high" ? "high" : "low";
+    // 序号交给 JSX: 过期请求即使回调晚到也不会画出错色块
+    execJsx("pfHoverMark([" + raw + '],"' + kind + '",' + seq + ");", function (data) {
+      // v8.12: 之前空回调把 JSX 失败全吞了 —— 现在给出可见提示,便于定位
+      if (!hoverErrShown && (!data || !data.ok)) {
+        hoverErrShown = true;
+        showError("色块显示失败：" + (data && data.error ? data.error : "JSX 未正确加载，请重启 Illustrator"));
+      }
+    });
+  }
+  function clearHoverMark() {
+    hoverSeq++;
+    if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+    hoverLast = null;
+    execJsx("pfClearHoverMark(" + hoverSeq + ");", function () {});
+  }
+  document.addEventListener("mouseover", function (e) {
+    var li = closestHoverLi(e.target);
+    if (!li || li === hoverLast) return;
+    hoverLast = li;
+    if (hoverTimer) clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(function () { showHoverMark(li); }, 120);
+  });
+  document.addEventListener("mouseout", function (e) {
+    var li = closestHoverLi(e.target);
+    if (!li) return;
+    if (e.relatedTarget && li.contains && li.contains(e.relatedTarget)) return;
+    clearHoverMark();
+  });
+  // 面板关闭时尽力清理(JSX 侧在重新检查/动作前也会兜底清)
+  window.addEventListener("beforeunload", function () {
+    try { evalScript("pfClearHoverMark();", function () {}); } catch (e) {}
   });
 
   // ---------- 启动 ----------

@@ -1,10 +1,58 @@
-印前检查-雪糕  v8.7  (Adobe Illustrator 面板扩展)
+印前检查-雪糕  v8.14  (Adobe Illustrator 面板扩展)
 ==================================================
 
 【安装】/【六项检查】/【一键转曲】/【已知限制】的完整说明见 README.md；
 本文件自 v8.3 起只保留变更日志(首行版本号仍由发布流程读取)。
 
 【版本】
+v8.14 修复: hover 色块完全不显示的真正根因 —— AI visibleBounds 是
+          [left,top,right,bottom](Y 轴向上,top>bottom),旧版误当成
+          [top,left,bottom,right] 并按 bot>top 校验,每次都判"图片位置无效",
+          色块从未创建;即使校验通过 x/y 也是反的。现按原生顺序解析并用
+          rectangle(top,left,right-left,top-bot) 创建;隐藏图层也纳入回退。
+          %TEMP%/pf_hover_diag.txt 保留,可继续自证。版本号
+          JS_BUILD 20261129-6 / PF_BUILD=JSX_BUILD 8.14,缓存戳 20260929o。
+v8.13 修复: hover 色块"仍看不到" —— 创建/删除色块后调用 app.redraw() 强制重绘
+          (CEP 面板操作时 AI 窗口常非活动窗口,不重绘画面不会更新);并加诊断:
+          每次 hover 调用把结果写到 %TEMP%/pf_hover_diag.txt(含 build/seq/bounds/
+          base64 结果),便于定位。版本号 JS_BUILD 20261129-5 / PF_BUILD=JSX_BUILD
+          8.13,缓存戳 20260929n。
+v8.12 修复: hover 色块"没有反应"—— ① 色块填充色按文档色彩空间创建,
+          RGB 文档改用 RGBColor(CMYKColor 填 RGB 文档会抛错,此前被空回调吞掉);
+          ② 图层全锁定时临时解锁活动图层,画完恢复;③ 创建/填色分段报错并
+          返回明确原因,前端失败时给一次可见提示,不再静默。版本号
+          JS_BUILD 20261129-4 / PF_BUILD=JSX_BUILD 8.12,缓存戳 20260929m。
+v8.11 新增: 图片分辨率卡下面列出文件名 —— 「低于 300 DPI」前 5 张(原有) +
+          「高于 600 DPI」按 ppi 从高到低前 5 张 +「还有 N 张」。鼠标悬停文件名时,
+          在 AI 画面对应图片位置临时显示一个半透明色块(低=红 / 高=黄),移开即清除;
+          不选中对象、不移动视图、不改用户当前选择。实现: 检查时记 visibleBounds
+          (文档全局坐标),JSX 用 pathItems.rectangle 画矩形(置于层顶,不受剪切蒙版裁切),
+          固定 name 标记 + 重新检查/执行动作/面板关闭时统一清理残留;前端 120ms
+          防抖 + 序号交给 JSX 丢弃过期请求(防回调乱序)。注意: 色块是文档临时对象,
+          若悬停中按 Ctrl+S 或 AI 崩溃可能残留,靠统一清理兜底。版本号
+          JS_BUILD 20261129-3 / PF_BUILD=JSX_BUILD 8.11,index.html 缓存戳 20260929l。
+v8.10 修复: v8.9 之后真机仍有图片跑出剪切蒙版。残留根因是归位方向搞反 ——
+          Illustrator 的 ElementPlacement.PLACEATBEGINNING 是**组顶层**(z-order
+          最前),而蒙版路径恰在组顶层;v8.9 在 refNext 锚失效或图片是组内末项
+          (单图剪切组常见)时用 PLACEATBEGINNING 兜底,等于把图片放到蒙版之上,
+          必然逃逸。现改为: 剪切组内一律 PLACEATEND(组底,必在蒙版之下,必被裁切),
+          不再用 refNext 锚;非剪切组兜底也改 PLACEATEND。另把对象身份比对从
+          偶发失配的 === 改为 toSpecifier() 字符串兜底,且禁止用 bounds 判定
+          ni 是否已归位(新旧图 bounds 全等会掩盖逃逸)。归位后仍校验并在失败时
+          红条点名。版本号 JS_BUILD 20261129-2 / PF_BUILD=JSX_BUILD 8.10,
+          index.html 缓存戳 20260929k。
+v8.9 修复: 「降到 600 DPI」把剪切蒙版里的图片放到了蒙版外(真机复现)。根因与修复:
+          doc.rasterize 返回的新栅格图在部分 AI 版本落在图层顶层而非原容器;旧归位
+          逻辑有三处静默失效 —— ① 原 index 靠 pl[z]===it 身份比对,ExtendScript 跨桥
+          对象 === 偶发对同一底层对象返回 false ⇒ idx=-1 ⇒ 归位整段跳过;② 锚对象
+          refNext 在 rasterize 重组容器内容后失效,move 抛错被空 catch 吞掉;③ 剪切组
+          锁定时 move/remove 抛错同样被吞。任何一条命中,新图就留在蒙版外且无提示。
+          现改为: rasterize 前记录 par.clipped;之后**先校验再归位**(ni.parent !== par
+          才动),锚失效退化为 PLACEATBEGINNING(蒙版路径恒在组首,视觉层级不变),
+          沿途容器锁定先解锁;move 后验证 parent,两次尝试仍失败计入 maskFixFailed,
+          完成消息点名图片,前端升级为红色错误条(不自动消失)。身份比对失配时按
+          typename+geometricBounds 四值全等兜底定位。确认框补"蒙版内图片自动放回"
+          说明。版本号 JS_BUILD 20261129-1 / PF_BUILD=JSX_BUILD 8.9。
 v8.7 新增: 卡片开关(按需检查)——顶栏下方一行 6 个勾选框(①画板出血 ②隐藏 ③字体
           ④嵌入 ⑤分辨率 ⑥油墨叠印描边),默认全开;关掉的卡本轮不检查,面板显示
           灰色「已关闭」占位卡,勾选状态存 localStorage(键 pf_cards),改动在下次
@@ -62,6 +110,22 @@ v8.7 新增: 卡片开关(按需检查)——顶栏下方一行 6 个勾选框(�
           页脚行3 末尾新增"every 层X 组Y"标注(1=✓生效 / 0=✗回退 / -1=尝试后异常),
           本枪判据: 层✓组✓ 且取对象≈0 才算成功;层✗组✗ 则按预授权彻底回退。版本号
           JS_BUILD 20260929-8 / PF_BUILD=JSX_BUILD 8.7.6,index.html 缓存戳 20260929h。
+          v8.8 降到 600 DPI: 卡⑤新增"降到 600 DPI"按钮 —— 把"有效 PPI > 610 的可见
+          嵌入图"按 600dpi 重采样(画面位置大小不变、像素变少)。口径(用户拍板): 只处理
+          嵌入图 RasterItem(链接图不动,否则断链);只处理可见(隐藏图层/组/对象跳过,
+          与预检一致);>610 才动(600~610 容差,重采样有 ±1 舍入);参数写死不弹窗(600dpi/
+          透明背景/消除锯齿/专色转印刷色)。ppiOf 提取为顶层 pfPpiOf 供检查与动作共用;
+          扫描新增 reso.highCount(卡⑤汇总行">610ppi N 张"+徽标"超610: N 张");
+          动作复用 pfEmbedAll 已验证的 doc.rasterize+RasterizeOptions 路径,栅格化后
+          防御式放回原图层前后顺序(堆叠位置因版本而异)。注意: RGB 图转文档色模式;
+          撤销逐步(每张一步)。新增 pf_resample_test(扫描口径/参数/顺序/排除,全过)。
+          版本号 JS_BUILD 20260929-9 / PF_BUILD=JSX_BUILD 8.8,index.html 缓存戳 20260929i。
+          v8.8.1 栅格化范围修复: 8.8 实测缺陷 —— doc.rasterize 第 2 参传 null 时 AI 默认
+          取**画板**为范围,每张图都变成"画板大的透明画布+图嵌中间"(定界框=画板、四周
+          多透明像素)。修复: 显式传 it.geometricBounds(图片自身边界) + ro.artBoardClipping
+          = false。一键嵌入传 null 是整页 PDF 铺满画板属正常,不动。专项测试补断言:
+          bounds 必须=图片自身、clip 必须 false。版本号 JS_BUILD 20260929-10 /
+          PF_BUILD=JSX_BUILD 8.8.1,index.html 缓存戳 20260929j。
 v8.6 修复 + 提速: ① 重入锁——超时只是"前端不再等",ExtendScript 里的扫描仍在跑(单线程,
           停不下来),旧版此时按钮已恢复可点,再点会把 runPreflight() 排队**再跑一遍**
           (总耗时翻倍、两次结果先后覆盖渲染);现加 scanBusy,扫描期间忽略点击并提示
