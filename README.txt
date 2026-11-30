@@ -1,10 +1,49 @@
-印前检查-雪糕  v8.14  (Adobe Illustrator 面板扩展)
+印前检查-雪糕  v8.19  (Adobe Illustrator 面板扩展)
 ==================================================
 
 【安装】/【六项检查】/【一键转曲】/【已知限制】的完整说明见 README.md；
 本文件自 v8.3 起只保留变更日志(首行版本号仍由发布流程读取)。
 
 【版本】
+v8.19 优化: 排查"栅格化慢" —— 日志显示单次 8 秒全部耗在 doc.rasterize
+          本身(opts 与 ni 之间),脚本遍历/归位同秒内完成,非脚本逻辑开销。
+          加毫秒级分段计时(rasterize cost / exit total)坐实;前端"正在处理"
+          提示清掉 5 秒自动隐藏计时器,避免 8 秒操作中间 3 秒空白像卡死。
+          未降低分辨率/抗锯齿/专色参数(均为印前质量要求)。版本号
+          JS_BUILD 20261130-5 / PF_BUILD=JSX_BUILD 8.19,缓存戳 20260929t。
+v8.18 修复: 真机日志 %TEMP%/pf_nn_diag.txt 抓到根因 —— doc.rasterize 抛
+          "Invalid enumeration value":RasterizationColorModel.CMYKMODEL
+          在该 AI 版本不是合法枚举(v8.8 降采样一直用 DEFAULTCOLORMODEL,
+          所以那条路径没触发)。改为防御式赋值: colorModel 优先 CMYKMODEL,
+          被拒绝则退回 DEFAULTCOLORMODEL(跟随文档颜色模式);antiAliasingMethod
+          优先 ARTOPTIMIZED,被拒绝退回 NONE。每项实际取值写日志,结果消息
+          如实说明用的是 CMYK 还是文档颜色模式。版本号 JS_BUILD 20261130-4 /
+          PF_BUILD=JSX_BUILD 8.18,缓存戳 20260929s。
+v8.17 修复: 定位"点确定后完全静默" —— execAction 的 actionBusy 分支旧版
+          直接 return,回调丢失后永久锁死所有按钮;现改为点名报错并提示
+          重开面板。点确定后先 showNotice 即时反馈,以区分"execAction 未执行"
+          与"JSX 回调未返回"。jsx 端 pfNNDiag 追加写
+          %TEMP%/pf_nn_diag.txt(入口/目标数/rasterize 异常/守卫/归位/返回)。
+          另移除 pfNNSame(ni,it) 守卫 —— 原位替换时 specifier 可能相同,会
+          把成功误判为失败并保留原对象;typename 检查已足够。版本号
+          JS_BUILD 20261130-3 / PF_BUILD=JSX_BUILD 8.17,缓存戳 20260929r。
+v8.16 新增: 卡④「一键栅格化非本机图稿」按钮 —— 按 CMYK/300dpi/透明背景/
+          消除锯齿栅格化,convertSpotColors=false 尝试保留专色但确认框明确
+          提示仍可能转 CMYK、不可撤销、需先另存备份。只处理可见 NonNativeItem
+          (与检查卡同口径),隐藏对象不动;点按钮时现调 pfNonNativeScope 取数,
+          确认框写明可见数/隐藏数。jsx 端 pfRasterizeNonNative 加空内容守卫:
+          新图无效(typename/bounds 校验失败)绝不删原对象;归位复用 v8.10
+          pfPlaceBack 教训(剪切组一律 PLACEATEND,身份比对 toSpecifier),
+          独立命名不影响已验证的 pfResampleImages。失败逐项点名并走红色长驻
+          错误条(新增 res.alert)。版本号 JS_BUILD 20261130-2 /
+          PF_BUILD=JSX_BUILD 8.16,缓存戳 20260929q。
+v8.15 新增: 卡④图片嵌入检测「非本机图稿」(NonNativeItem) —— PDF 导入 AI 时
+          引入的、AI 无法原生创建的数据(单色/双色/三色调图像等)。根因是
+          visitItem 类型白名单只有 7 类,NonNativeItem 命中 cat=="" 被直接跳过,
+          树遍历永远扫不到。现改走 Adobe 官方集合 doc.nonNativeItems,口径与卡④
+          一致(只计可见,隐藏的另计提示),清单列前 5 张,徽标优先显示
+          「非本机 N 张」。版本号 JS_BUILD 20261130-1 / PF_BUILD=JSX_BUILD
+          8.15,缓存戳 20260929p。
 v8.14 修复: hover 色块完全不显示的真正根因 —— AI visibleBounds 是
           [left,top,right,bottom](Y 轴向上,top>bottom),旧版误当成
           [top,left,bottom,right] 并按 bot>top 校验,每次都判"图片位置无效",

@@ -2,11 +2,11 @@
 (function () {
   "use strict";
 
-  var JS_BUILD = "20261129-6";
+  var JS_BUILD = "20261130-5";
   // 必须与 jsx/preflight.jsx 里的 PF_BUILD 保持一致。
   // JSX 每次返回都会带上它的构建号,前端据此判断 ExtendScript 引擎里
   // 加载的是不是当前版本 —— 不一致就强制 $.evalFile 重载(见 execJsx)。
-  var JSX_BUILD = "8.14";
+  var JSX_BUILD = "8.19";
 
   // 全局错误捕获: 把任何未捕获异常显示到面板,便于定位"空白"问题
   window.onerror = function (msg, url, line, col) {
@@ -516,11 +516,15 @@
 
     // ===== 4. 图片嵌入 =====
     // v5.15: 缺失链接——源文件不存在的链接图计数、清单标红、徽标转"缺失 N 张"
+    // v8.15: 非本机图稿(NonNativeItem) —— 文档级集合单独统计,树遍历扫不到该类对象
     var missN = d.images.missingCount || 0;
-    var iLevel = d.images.linkedCount > 0 ? "bad" : "ok";
+    var nnN = d.images.nonNativeCount || 0;
+    var nnHid = d.images.nonNativeHidden || 0;
+    var iLevel = (d.images.linkedCount > 0 || nnN > 0) ? "bad" : "ok";
     var iHtml = "嵌入图片: <b>" + d.images.embeddedCount + "</b> 张 · 链接图片: <b class='" +
       (d.images.linkedCount ? "bad-t" : "good") + "'>" + d.images.linkedCount + "</b> 张" +
-      (missN ? " · 缺失链接: <b class='bad-t'>" + missN + "</b> 张" : "");
+      (missN ? " · 缺失链接: <b class='bad-t'>" + missN + "</b> 张" : "") +
+      (nnN ? " · 非本机图稿: <b class='bad-t'>" + nnN + "</b> 张" : "");
     if (d.images.linked.length) {
       // v7.0: 截断提示与小标题同一行、右对齐
       var iHint = (d.images.linkedCount > d.images.linked.length) ? "仅列出前 5 张" : "";
@@ -537,11 +541,27 @@
       // v6.9: 样本截断提示按用户要求删除(truncated 仍代表扫描配额上限,提示保留)
       if (d.images.truncated) iHtml += '<div class="dim">(仅扫描前 3000 张)</div>';
     }
+    // v8.15: 非本机图稿清单(PDF 导入的非 Illustrator 原生数据,如单/双/三色调图像)
+    if (nnN > 0) {
+      iHtml += rowHead('<span class="section-sub">非本机图稿:</span>',
+        nnN > (d.images.nonNative || []).length ? "仅列出前 5 张" : "");
+      iHtml += '<ul class="list">' + (d.images.nonNative || []).map(function (n) {
+        return '<li class="trunc" title="' + esc(n) + '">' + esc(n) + "</li>";
+      }).join("") + "</ul>";
+      if (nnHid > 0) iHtml += '<div class="dim">(另有 ' + nnHid + ' 个隐藏的非本机图稿未计入)</div>';
+    }
     // 一键嵌入按钮
     if (d.images.linkedCount > 0) {
       iHtml += '<div class="action-row"><button class="btn-action" id="btnEmbed">一键嵌入</button></div>';
     }
-    html += scanCk[3] ? card("图片嵌入", iLevel, missN > 0 ? ("缺失 " + missN + " 张") : (d.images.linkedCount > 0 ? "有链接图" : "全部嵌入"), iHtml)
+    // v8.16: 一键栅格化非本机图稿(只处理可见,隐藏不动)
+    if (nnN > 0) {
+      iHtml += '<div class="action-row"><button class="btn-action" id="btnRasterNN">一键栅格化非本机图稿</button></div>';
+    }
+    var iChip = missN > 0 ? ("缺失 " + missN + " 张") :
+      (nnN > 0 ? ("非本机 " + nnN + " 张") :
+      (d.images.linkedCount > 0 ? "有链接图" : "全部嵌入"));
+    html += scanCk[3] ? card("图片嵌入", iLevel, iChip, iHtml)
       : offCard("图片嵌入");
 
     // ===== 5. 图片分辨率 =====
@@ -806,7 +826,12 @@
   // v5.6/F7: 执行期间禁用按钮+显示 loading,防连点排队重复执行
   var actionBusy = false;
   function execAction(jsxFns, successMsg) {
-    if (actionBusy) return;
+    // v8.17: 旧版此处静默 return —— 上一次操作回调丢失后 actionBusy 永久为 true,
+    //        之后所有按钮点了都没反应也没有提示。改为点名报错并给出恢复办法。
+    if (actionBusy) {
+      showError("上一操作尚未完成，请等待结果出现后再试；若长时间无响应，请重新打开面板。");
+      return;
+    }
     actionBusy = true;
     $("btnRun").disabled = true;
     $("loading").classList.remove("hidden");
@@ -826,8 +851,9 @@
         // 有 jsx 详情就只用详情,没有才退回成功词
         // v8.9: "未能放回原蒙版"是必须让用户看到的警报 —— 走红色错误条而不是
         // 5 秒即逝的绿色提示条(错误条不会自动消失,还在结果渲染前展示)。
-        if (data && data.maskFixFailed > 0) {
-          showError(data.message || successMsg || "操作完成,但部分图片未能放回原蒙版。");
+        // v8.16: alert —— 非本机图稿栅格化的失败/蒙版逃逸同样走红色长驻错误条
+        if (data && (data.maskFixFailed > 0 || data.alert === true)) {
+          showError(data.message || successMsg || "操作完成,但部分对象未处理成功。");
         } else {
           showNotice(data.message || successMsg || "操作完成");
         }
@@ -927,12 +953,43 @@
     });
   }
 
+  // v8.16: 一键栅格化非本机图稿 —— 只处理可见,隐藏不动。
+  //   范围在点按钮时现调 pfNonNativeScope(),与检查卡同一可见口径。
+  var nnProbing = false; // 防连点:取数期间再点直接忽略
+  function onRasterNN() {
+    if (nnProbing) return;
+    nnProbing = true;
+    execJsx("pfNonNativeScope();", function (data) {
+      nnProbing = false;
+      var nAll = (data && data.ok) ? (data.all || 0) : 0;
+      var nHid = (data && data.ok) ? (data.hidden || 0) : 0;
+      var nVis = Math.max(0, nAll - nHid);
+      var scope = nVis > 0
+        ? ("将栅格化文档中 " + nVis + " 个可见的非本机图稿" +
+           (nHid > 0 ? "（另有 " + nHid + " 个隐藏对象不动）。" : "。"))
+        : "将栅格化文档中当前可见的非本机图稿。";
+      customConfirm(scope +
+        "\n参数：优先 CMYK（本机不支持时按文档颜色模式）/ 300dpi / 透明背景 / 消除锯齿；" +
+        "尝试保留专色，但专色仍可能转为 CMYK，交付前请复核分色。" +
+        "\n此操作不可撤销（保存后无法恢复原始 PDF 数据）；处理前请先另存备份。" +
+        "\n剪切蒙版内的图稿会自动放回原蒙版，失败与异常会逐项点名。" +
+        "\n确定继续？", function () {
+        // v8.17: 即时反馈; v8.19: 真机栅格化约 8 秒,清掉 5 秒自动隐藏计时器,
+        //        让提示留到操作完成(成功提示会覆盖并重建计时器),避免误以为卡死。
+        showNotice("已提交栅格化请求，正在处理…（大图需数秒，请勿重复点击）");
+        if (noticeTimer) { clearTimeout(noticeTimer); noticeTimer = null; }
+        execAction("pfRasterizeNonNative();", "栅格化完成。");
+      });
+    });
+  }
+
   // 事件委托: 处理动态生成的按钮
   document.addEventListener("click", function (e) {
     var t = e.target;
     if (t && t.id === "btnOutline") onOutline();
     else if (t && t.id === "btnEmbed") onEmbed();
     else if (t && t.id === "btnResample") onResample();
+    else if (t && t.id === "btnRasterNN") onRasterNN();
   });
 
   // v8.11: 分辨率清单悬停色块 —— 按检查时记录的 bounds 在 AI 画面画临时半透明矩形。

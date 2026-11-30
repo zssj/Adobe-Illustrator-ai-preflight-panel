@@ -104,7 +104,12 @@ function pfStringify(value) {
 // 不一致/不存在 → 强制重载一次。这样开发期改完 JSX 无需重启 AI。
 // v7.2: 仅随版本号递增(本版为面板文案一致化,检测逻辑与返回结构零改动)。
 // v8.14: PF_BUILD 随修复递增(hover 色块坐标顺序修正,见 pfHoverMark)。
-var PF_BUILD = "8.14";
+// v8.15: 卡④新增非本机图稿(NonNativeItem)检测,见 pfNonNativeOf。
+// v8.16: 卡④新增「一键栅格化非本机图稿」,见 pfRasterizeNonNative。
+// v8.17: 诊断日志(pfNNDiag)+执行反馈修复,见 pfRasterizeNonNative。
+// v8.18: 修复真机 Invalid enumeration value —— 枚举属性防御式赋值+降级。
+// v8.19: 毫秒级分段计时(排查栅格化耗时)+前端处理中提示常驻。
+var PF_BUILD = "8.19";
 
 var PT2MM = 0.3527777778;     // 1 pt = 0.3528 mm
 var MAX_SCAN = 3000;          // 每类对象最多扫描数量(防大卡死)
@@ -615,6 +620,50 @@ function pfPpiOf(item) {
   } catch (e) { return -1; }
 }
 
+// v8.15: 非本机图稿(NonNativeItem)统计 —— 卡④用文档级集合,不进树遍历。
+//   根因: visitItem 的类型白名单只有 7 类(t1130),NonNativeItem 命中 cat=="" 直接 return,
+//   所以树遍历扫不到它。改走 doc.nonNativeItems(Adobe 官方集合,与 pfCountAllLinks 同口径)。
+//   口径: 与卡④一致只计可见对象(自身/祖先组 hidden 或图层 visible===false 跳过)。
+//   返回 { count: 可见数, hidden: 隐藏数, names: 前 5 个名称 }
+function pfNonNativeOf(doc) {
+  var out = { count: 0, hidden: 0, names: [] };
+  try {
+    var col = doc.nonNativeItems;
+    if (!col) return out;
+    var lim = col.length;
+    for (var i = 0; i < lim; i++) {
+      var it = null;
+      try { it = col[i]; } catch (eI) { continue; }
+      if (!it) continue;
+      var isH = false;
+      try { if (it.hidden === true) isH = true; } catch (eH) {}
+      if (!isH) {
+        var p = null;
+        try { p = it.parent; } catch (eP) {}
+        var guard = 0;
+        while (p && guard++ < 64) {
+          var tn = "";
+          try { tn = p.typename; } catch (eT) {}
+          if (tn === "Layer") {
+            try { if (p.visible === false) isH = true; } catch (eL) {}
+            break;
+          }
+          try { if (p.hidden === true) isH = true; } catch (eG) {}
+          try { p = p.parent; } catch (ePP) { break; }
+        }
+      }
+      if (isH) { out.hidden++; continue; }
+      out.count++;
+      if (out.names.length < 5) {
+        var nm = "";
+        try { nm = String(it.name || ""); } catch (eN) {}
+        out.names.push(nm || ("(非本机图稿 " + out.count + ")"));
+      }
+    }
+  } catch (e0) {}
+  return out;
+}
+
 function runPreflight(c1, c2, c3, c4, c5, c6) {
   var res = { ok: false };
   try {
@@ -647,7 +696,8 @@ function runPreflight(c1, c2, c3, c4, c5, c6) {
       res.fonts = { totalText: 0, outlined: true, names: [], truncated: false, missingFonts: [] };
       res.tiny = { count: 0, badCount: 0, samples: [] };
       res.hiddenText = { count: 0, missingCount: 0, truncated: false };
-      res.images = { linked: [], linkedCount: 0, embeddedCount: 0, missingCount: 0, truncated: false };
+      res.images = { linked: [], linkedCount: 0, embeddedCount: 0, missingCount: 0,
+                     nonNative: [], nonNativeCount: 0, nonNativeHidden: 0, truncated: false };
       res.resolution = { total: 0, lowCount: 0, okCount: 0, samples: [], truncated: false };
       res.symbols = { count: 0, scanned: 0 };
       res.black = {
@@ -905,7 +955,9 @@ function runPreflight(c1, c2, c3, c4, c5, c6) {
     var ris = doc.rasterItems;
     // v8.1: linkedAll/linkedHidden 移出本对象 —— 改由 pfLinkScope() 在点"嵌入"时按需统计,
     //   不再每轮检查都扫一遍文档级 placedItems(见文件末尾 pfLinkScope)
-    var imgs = { linked: [], linkedCount: 0, embeddedCount: 0, missingCount: 0, truncated: false };
+    // v8.15: nonNative/nonNativeCount/nonNativeHidden —— 非本机图稿(NonNativeItem),卡④单独统计。
+    var imgs = { linked: [], linkedCount: 0, embeddedCount: 0, missingCount: 0,
+                 nonNative: [], nonNativeCount: 0, nonNativeHidden: 0, truncated: false };
 
     // v4.8: Symbol 内部扫描统计(符号内可能含未转曲文字/低清图/油墨超标/RGB,
     // 旧版直接跳过导致漏检;下钻定义源后其内部对象进入统一树遍历)
@@ -1401,6 +1453,13 @@ function runPreflight(c1, c2, c3, c4, c5, c6) {
     // v8.1: 链接图范围统计已移出主流程 —— 旧版这里每轮都跑一次 pfCountAllLinks(doc)
     //       (全文档 placedItems 遍历 + 逐项沿 parent 链判隐藏),但它只服务"一键嵌入"的
     //       确认框,用户极少点。现改为点"嵌入"时按需调用 pfLinkScope()(见文件末尾)。
+    // v8.15: 非本机图稿 —— 卡④开才读文档级 nonNativeItems(树遍历白名单不含此类,见 pfNonNativeOf)
+    if (CK.im) {
+      var nn = pfNonNativeOf(doc);
+      imgs.nonNativeCount = nn.count;
+      imgs.nonNativeHidden = nn.hidden;
+      imgs.nonNative = nn.names;
+    }
     res.images = imgs;
     res.resolution = reso;
     res.symbols = symbols;
@@ -1622,6 +1681,320 @@ function pfLinkScope() {
     res.all = c.all;
     res.hidden = c.hidden;
   } catch (e) { res.error = "统计链接图失败: " + String(e); }
+  return pfReturn(res);
+}
+
+// ============================================================
+// v8.16: 一键栅格化非本机图稿 —— 卡④按钮
+//   口径: 只处理可见 NonNativeItem(自身/祖先组 hidden、图层 visible===false 跳过),
+//         与 pfNonNativeOf 的可见判定同源(改判定需两处同步);隐藏对象不动。
+//   不可逆: 前端确认框拦截;jsx 端加"新图有效才删原对象"守卫。
+//   归位逻辑复制自 pfResampleImages(v8.10 真机验证),独立命名以免影响已验证路径;
+//   日后若修正归位算法,两处需同步。
+// ============================================================
+function pfIsHiddenNN(it) {
+  var isH = false;
+  try { if (it && it.hidden === true) isH = true; } catch (eH) {}
+  if (!isH) {
+    var p = null;
+    try { p = it.parent; } catch (eP) {}
+    var guard = 0;
+    while (p && guard++ < 64) {
+      var tn = "";
+      try { tn = p.typename; } catch (eT) {}
+      if (tn === "Layer") {
+        try { if (p.visible === false) isH = true; } catch (eL) {}
+        break;
+      }
+      try { if (p.hidden === true) isH = true; } catch (eG) {}
+      try { p = p.parent; } catch (ePP) { break; }
+    }
+  }
+  return isH;
+}
+
+function pfNNSame(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  try {
+    var sa = String(a.toSpecifier()), sb = String(b.toSpecifier());
+    if (sa !== "" && sa === sb) return true;
+  } catch (eS) {}
+  return false;
+}
+
+// 仅用于栅格化前找 idx: 身份失配时按 typename + bounds 四值全等兜底
+function pfNNFindInPar(par, it) {
+  try {
+    var gb = it.geometricBounds, pl = par.pageItems;
+    for (var i = 0; i < pl.length; i++) {
+      var o = pl[i];
+      try {
+        if (o.typename === it.typename) {
+          var og = o.geometricBounds;
+          if (og[0] === gb[0] && og[1] === gb[1] && og[2] === gb[2] && og[3] === gb[3]) return i;
+        }
+      } catch (e1) {}
+    }
+  } catch (e0) {}
+  return -1;
+}
+
+// 只用身份比对(=== + toSpecifier),绝不引入 bounds 兜底 —— 原对象未删净时会误判归位
+function pfNNInPar(par, ni) {
+  try { if (pfNNSame(ni.parent, par)) return true; } catch (e0) {}
+  try {
+    var pl = par.pageItems;
+    for (var i = 0; i < pl.length; i++) {
+      try { if (pfNNSame(pl[i], ni)) return true; } catch (e1) {}
+    }
+  } catch (e2) {}
+  return false;
+}
+
+// 沿 parent 链找任意祖先剪切组(覆盖"剪切组 > 子组 > 图"的嵌套)
+function pfNNInsideClip(it) {
+  var p = null;
+  try { p = it.parent; } catch (e1) { return false; }
+  var gd = 0;
+  while (p && gd++ < 40) {
+    try { if (p.typename === "GroupItem" && p.clipped === true) return true; } catch (e2) {}
+    try { if (p.typename === "Document") return false; } catch (e3) {}
+    try { p = p.parent; } catch (e4) { return false; }
+  }
+  return false;
+}
+
+// 剪切组内一律 PLACEATEND(组底): AI 的 PLACEATBEGINNING 是组顶层,会把图放到
+// 蒙版路径之上 = 逃逸。非剪切组先按 refNext 锚放回,锚失效退化 PLACEATEND。
+function pfNNPlaceBack(ni, par, refNext, inClip) {
+  if (!ni || !par) return false;
+  if (!inClip) { try { if (pfNNInPar(par, ni)) return true; } catch (e0) {} }
+  var lockedChain = [];
+  try {
+    if (par.locked === true) { lockedChain.push(par); par.locked = false; }
+  } catch (eL0) {}
+  try {
+    var pp = par.parent, gd = 0;
+    while (pp && gd++ < 8) {
+      try {
+        if (pp.typename === "Layer" && pp.locked === true) {
+          lockedChain.push(pp); pp.locked = false;
+        }
+      } catch (eL1) {}
+      try { pp = pp.parent; } catch (eL2) { break; }
+    }
+  } catch (eL3) {}
+  var ok = false;
+  if (inClip) {
+    try {
+      ni.move(par, ElementPlacement.PLACEATEND);
+      ok = pfNNInPar(par, ni);
+    } catch (eMvC) {}
+  } else {
+    if (refNext) {
+      try {
+        ni.move(par, ElementPlacement.PLACEBEFORE, refNext);
+        ok = pfNNInPar(par, ni);
+      } catch (eMv) {}
+    }
+    if (!ok) {
+      try {
+        ni.move(par, ElementPlacement.PLACEATEND);
+        ok = pfNNInPar(par, ni);
+      } catch (eMv2) {}
+    }
+  }
+  for (var lk = 0; lk < lockedChain.length; lk++) {
+    try { lockedChain[lk].locked = true; } catch (eL4) {}
+  }
+  return ok;
+}
+
+// 点按钮时现取范围(与 pfLinkScope 同语义: all=总数含隐藏, hidden=其中隐藏数)
+function pfNonNativeScope() {
+  var res = { ok: false };
+  try {
+    if (app.documents.length === 0) { res.error = "当前没有打开的文档。"; return pfReturn(res); }
+    var col = app.activeDocument.nonNativeItems;
+    var all = 0, hid = 0;
+    try { all = col.length; } catch (e0) {}
+    for (var i = 0; i < all; i++) {
+      var it = null;
+      try { it = col[i]; } catch (eI) { continue; }
+      if (it && pfIsHiddenNN(it)) hid++;
+    }
+    res.ok = true;
+    res.all = all;
+    res.hidden = hid;
+  } catch (e) { res.error = "统计非本机图稿失败: " + String(e); }
+  return pfReturn(res);
+}
+
+// v8.17: 排障日志 —— 追加写 %TEMP%/pf_nn_diag.txt,定位"点确定后完全静默"。
+function pfNNDiag(line) {
+  try {
+    var f = new File(Folder.temp.fsName + "/pf_nn_diag.txt");
+    f.open("a");
+    f.write(new Date().toLocaleTimeString() + " " + String(line) + "\n");
+    f.close();
+  } catch (e) {}
+}
+
+function pfRasterizeNonNative() {
+  var res = { ok: false };
+  var tEnter = new Date().getTime(); // v8.19: 毫秒级分段计时
+  pfNNDiag("=== enter (build " + PF_BUILD + ") ===");
+  try {
+    if (app.documents.length === 0) {
+      res.error = "当前没有打开的文档。"; pfNNDiag("no document"); return pfReturn(res);
+    }
+    var doc = app.activeDocument;
+    pfClearHoverMark(); // v8.11: 执行动作前清掉 hover 色块
+
+    var targets = [], col = null;
+    try { col = doc.nonNativeItems; } catch (eC0) {}
+    if (col) {
+      var lim = col.length;
+      for (var i = 0; i < lim; i++) {
+        var it0 = null;
+        try { it0 = col[i]; } catch (eC1) { continue; }
+        if (!it0 || pfIsHiddenNN(it0)) continue; // 隐藏的不动
+        targets.push(it0);
+      }
+    }
+    pfNNDiag("targets=" + targets.length + " colLen=" + (col ? col.length : "null"));
+
+    var cmUsedGlobal = "?";
+    var done = 0, failed = 0, clipCount = 0, maskFixFailed = 0;
+    var failedNames = [], maskFailNames = [];
+    for (var t = 0; t < targets.length; t++) {
+      var it = targets[t];
+      var nm = "";
+      try { nm = String(it.name); } catch (eN) {}
+      if (!nm) nm = "(非本机图稿" + (t + 1) + ")";
+
+      // 栅格化前记: 父容器 + 原 index + 后一个对象(锚) + 是否在剪切组内
+      var par = null, idx = -1, refNext = null, inClip = false;
+      try {
+        par = it.parent;
+        inClip = pfNNInsideClip(it);
+        var pl = par.pageItems, plim = pl.length;
+        for (var z = 0; z < plim; z++) {
+          try { if (pfNNSame(pl[z], it)) { idx = z; break; } } catch (eZ0) { continue; }
+        }
+        if (idx < 0) idx = pfNNFindInPar(par, it);
+        if (idx >= 0 && idx + 1 < plim) refNext = pl[idx + 1];
+      } catch (eP) {}
+
+      var ni = null;
+      var cmUsed = "?", aaUsed = "?";
+      // 若后续仍失败,这条日志用于区分是 options 枚举还是 bounds 参数的问题
+      try { pfNNDiag("[" + t + "] src bounds=" + String(it.geometricBounds)); }
+      catch (eGB) { pfNNDiag("[" + t + "] src bounds THREW: " + String(eGB)); }
+      try {
+        var ro = new RasterizeOptions();
+        ro.resolution = 300;
+        // v8.18 根因: 真机日志 "rasterize THREW: Invalid enumeration value"。
+        //   RasterizationColorModel.CMYKMODEL 在部分 AI 版本不是合法枚举值
+        //   (v8.8 降采样一直用 DEFAULTCOLORMODEL 所以没触发)。
+        //   防御式: 优先 CMYK,被拒绝则退回 DEFAULT(跟随文档颜色模式);
+        //   抗锯齿同理。每个属性的实际取值写进日志,不再整体失败。
+        try { ro.colorModel = RasterizationColorModel.CMYKMODEL; cmUsed = "CMYKMODEL"; }
+        catch (eCM) {
+          pfNNDiag("CMYKMODEL rejected: " + String(eCM));
+          try { ro.colorModel = RasterizationColorModel.DEFAULTCOLORMODEL; cmUsed = "DEFAULTCOLORMODEL"; }
+          catch (eCM2) { cmUsed = "none(" + String(eCM2) + ")"; }
+        }
+        try { ro.antiAliasingMethod = AntiAliasingMethod.ARTOPTIMIZED; aaUsed = "ARTOPTIMIZED"; }
+        catch (eAA) {
+          pfNNDiag("ARTOPTIMIZED rejected: " + String(eAA));
+          try { ro.antiAliasingMethod = AntiAliasingMethod.NONE; aaUsed = "NONE"; }
+          catch (eAA2) { aaUsed = "none(" + String(eAA2) + ")"; }
+        }
+        ro.transparency = true;
+        ro.convertSpotColors = false;  // 尝试保留专色;前端已提示"仍可能转 CMYK"
+        ro.convertTextToOutlines = true;
+        ro.includeLayers = false;
+        ro.padding = 0.0;
+        ro.artBoardClipping = false;   // 关闭裁到画板,否则会补一圈透明边
+        cmUsedGlobal = cmUsed;
+        pfNNDiag("[" + t + "] opts colorModel=" + cmUsed + " antiAlias=" + aaUsed);
+        var tRz = new Date().getTime();
+        ni = doc.rasterize(it, it.geometricBounds, ro); // 范围必须是对象自身,不是画板
+        pfNNDiag("[" + t + "] rasterize cost=" + (new Date().getTime() - tRz) + "ms");
+      } catch (eRz) { pfNNDiag("[" + t + "] rasterize THREW: " + String(eRz)); }
+
+      // 空内容守卫: 新图无效/空壳时绝不删原对象 —— 不可逆操作的最高优先级约束
+      var gbOk = false;
+      try {
+        var gb = ni.geometricBounds;
+        if (gb && gb.length >= 4 &&
+            typeof gb[0] === "number" && typeof gb[1] === "number" &&
+            typeof gb[2] === "number" && typeof gb[3] === "number") gbOk = true;
+      } catch (eG) {}
+      pfNNDiag("[" + t + "] " + nm + " ni=" + (ni ? ni.typename : "null") +
+        " boundsOk=" + gbOk + " sameAsSrc=" + pfNNSame(ni, it));
+      // v8.17: 去掉 pfNNSame(ni,it) 守卫 —— 原位替换时新旧对象 specifier 可能相同,
+      //   曾把成功误判为失败并保留原对象。typename 已足够排除"返回原对象"
+      //   (原对象类型是 NonNativeItem,新对象是 RasterItem)。
+      if (!ni || ni.typename !== "RasterItem" || !gbOk) {
+        try { if (ni) ni.remove(); } catch (eClean) {}
+        failed++; failedNames.push(nm);
+        continue;
+      }
+
+      try { it.remove(); } catch (eRm) {} // 部分版本不会自动移除原对象
+
+      var back = pfNNPlaceBack(ni, par, refNext, inClip);
+      pfNNDiag("[" + t + "] placeBack=" + back + " inClip=" + inClip);
+      if (!back && inClip) back = pfNNPlaceBack(ni, par, null, true);
+      if (inClip) {
+        clipCount++;
+        if (!back) { maskFixFailed++; maskFailNames.push(nm); }
+      }
+      // 非剪切组内尽力恢复 z 序(失败只影响叠放,不影响可见范围,不计数)
+      if (!inClip && back && refNext) {
+        try {
+          var pls2 = par.pageItems, p2 = pls2.length, curIdx = -1;
+          for (var z2 = 0; z2 < p2; z2++) {
+            try { if (pfNNSame(pls2[z2], ni)) { curIdx = z2; break; } } catch (eZ1) {}
+          }
+          var atRight = (curIdx === idx) ||
+            (curIdx >= 0 && curIdx + 1 < p2 && pfNNSame(pls2[curIdx + 1], refNext));
+          if (!atRight) ni.move(par, ElementPlacement.PLACEBEFORE, refNext);
+        } catch (eMv3) {}
+      }
+      done++;
+    }
+    pfNNDiag("loop end done=" + done + " failed=" + failed);
+
+    try { app.redraw(); } catch (eDr) {}
+    res.ok = true;
+    res.found = targets.length;
+    res.done = done;
+    res.failed = failed;
+    res.failedNames = failedNames;
+    res.clipCount = clipCount;
+    res.maskFixed = clipCount - maskFixFailed;
+    res.maskFixFailed = maskFixFailed;
+    res.maskFailNames = maskFailNames;
+    res.alert = (failed > 0 || maskFixFailed > 0); // 前端据此把结果走红色长驻错误条
+    res.message = "已栅格化 " + done + " 个非本机图稿（300dpi / " +
+      (cmUsedGlobal === "DEFAULTCOLORMODEL" ? "文档颜色模式" : "CMYK") + "，透明背景）。" +
+      (clipCount > 0 ? " 其中 " + clipCount + " 个位于剪切蒙版内" +
+        (maskFixFailed > 0 ? "" : "，已放回原蒙版。") : "") +
+      (maskFixFailed > 0 ? " ⚠ " + maskFixFailed + " 个未能放回原蒙版:" + maskFailNames.join("、") +
+        " —— 请手动移回（或撤销后重试）。" : "") +
+      (failed > 0 ? " 失败 " + failed + " 个（原对象已保留）:" + failedNames.join("、") + "。" : "") +
+      (targets.length === 0 ? " 未发现可见的非本机图稿。" : "");
+    pfNNDiag("return ok=true " + res.message);
+  } catch (err) {
+    res.ok = false;
+    res.error = "栅格化非本机图稿失败: " + String(err);
+    pfNNDiag("FATAL " + res.error);
+  }
+  pfNNDiag("=== exit total=" + (new Date().getTime() - tEnter) + "ms ===");
   return pfReturn(res);
 }
 
