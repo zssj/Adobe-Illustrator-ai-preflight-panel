@@ -109,7 +109,8 @@ function pfStringify(value) {
 // v8.17: 诊断日志(pfNNDiag)+执行反馈修复,见 pfRasterizeNonNative。
 // v8.18: 修复真机 Invalid enumeration value —— 枚举属性防御式赋值+降级。
 // v8.19: 毫秒级分段计时(排查栅格化耗时)+前端处理中提示常驻。
-var PF_BUILD = "8.19";
+// v8.20: 取消自动检查(前端移除打开面板自动跑/焦点切换重扫);JSX 逻辑未改,仅同步版本号。
+var PF_BUILD = "8.20";
 
 var PT2MM = 0.3527777778;     // 1 pt = 0.3528 mm
 var MAX_SCAN = 3000;          // 每类对象最多扫描数量(防大卡死)

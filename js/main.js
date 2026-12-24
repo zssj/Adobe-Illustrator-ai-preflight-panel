@@ -2,11 +2,11 @@
 (function () {
   "use strict";
 
-  var JS_BUILD = "20261130-5";
+  var JS_BUILD = "20261224-1";
   // 必须与 jsx/preflight.jsx 里的 PF_BUILD 保持一致。
   // JSX 每次返回都会带上它的构建号,前端据此判断 ExtendScript 引擎里
   // 加载的是不是当前版本 —— 不一致就强制 $.evalFile 重载(见 execJsx)。
-  var JSX_BUILD = "8.19";
+  var JSX_BUILD = "8.20";
 
   // 全局错误捕获: 把任何未捕获异常显示到面板,便于定位"空白"问题
   window.onerror = function (msg, url, line, col) {
@@ -277,7 +277,6 @@
 
   // ---------- 渲染 ----------
   function render(d) {
-    lastDocKey = docKey(d); // v5.6: 记录文档指纹,供焦点切换比对
     // v3.9: 文件名/路径/构建号统一放底部 footer(原顶部信息条已移除)
     var foot = $("foot");
     // v7.2: 去掉常显的"JS构建 <戳>"——平时只是调试信息(版本号顶栏 <span class="ver"> 已可见;
@@ -873,9 +872,8 @@
     if (localStorage.getItem("pf_chkUnlock") !== null) CHK_UNLOCK = localStorage.getItem("pf_chkUnlock") === "1";
   } catch (eLS) {}
 
-  // v5.6/体验①: 上次结果的文档指纹;面板获得焦点时比对,切换了文档就自动重扫
-  var lastDocKey = null;
-  function docKey(d) { return d.docName + "|" + d.docPath; }
+  // v8.20: 原 v5.6 的文档指纹(lastDocKey/docKey)已移除 —— 自动检查全部取消,
+  //        只在点击「开始检查」时扫描(详见 DOMContentLoaded)。
   // v8.1: 原 lastData(保存最近检查结果供确认框读 linkedAll/linkedHidden)已移除 ——
   //   嵌入范围改为点"嵌入"时调 pfLinkScope() 现取(见 onEmbed),不再依赖上次检查结果。
 
@@ -1063,13 +1061,8 @@
     // v8.0: 必须包一层 —— 若直接把 run 当监听器,浏览器会把 click 事件对象传进第 1 参(keepNotice),
     //       事件对象恒为真 ⇒ 手动点"开始检查"也会保留旧提示(不再是"清残留"语义)
     $("btnRun").addEventListener("click", function () { run(); });
-    if (inCEP()) run(); // 打开面板自动检查一次
-    // v5.6/体验①: 面板获得焦点时探测当前文档指纹,与上次结果不一致(切换了文档)则自动重扫
-    window.addEventListener("focus", function () {
-      if (actionBusy || $("btnRun").disabled) return;
-      execJsx("pfDocKey();", function (data) {
-        if (data && data.ok && data.key && lastDocKey && data.key !== lastDocKey) run();
-      });
-    });
+    // v8.20: 取消自动检查 —— 移除「打开面板自动检查一次」与「面板获得焦点时比对文档指纹、
+    //        切换文档自动重扫」两处逻辑。现在只有点击「开始检查」才会扫描。
+    $("foot").innerHTML = '<span class="fpath">点击「开始检查」扫描当前文档</span>';
   });
 })();
