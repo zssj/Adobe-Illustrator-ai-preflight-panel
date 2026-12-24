@@ -110,7 +110,8 @@ function pfStringify(value) {
 // v8.18: 修复真机 Invalid enumeration value —— 枚举属性防御式赋值+降级。
 // v8.19: 毫秒级分段计时(排查栅格化耗时)+前端处理中提示常驻。
 // v8.20: 取消自动检查(前端移除打开面板自动跑/焦点切换重扫);JSX 逻辑未改,仅同步版本号。
-var PF_BUILD = "8.20";
+// v8.21: 卡⑤分辨率两张清单全量列出(低 300 / 高 610 不再截前 5,遍历后统一排序)。
+var PF_BUILD = "8.21";
 
 var PT2MM = 0.3527777778;     // 1 pt = 0.3528 mm
 var MAX_SCAN = 3000;          // 每类对象最多扫描数量(防大卡死)
@@ -966,7 +967,7 @@ function runPreflight(c1, c2, c3, c4, c5, c6) {
 
     // 有效 PPI = 72 / 矩阵基向量模长(与旋转/斜切角度无关)
     var RESO_MIN = 300;
-    // v8.11: highSamples = >610 的前 5 张(按 ppi 从高到低),供文件名列表 + hover 色块用
+    // v8.11: highSamples 供文件名列表 + hover 色块用; v8.21: samples/highSamples 改为全量收集(不再截前 5)
     var reso = { total: 0, lowCount: 0, okCount: 0, highCount: 0, samples: [], highSamples: [], truncated: false };
 
     function resoCheck(item, label) {
@@ -981,10 +982,8 @@ function runPreflight(c1, c2, c3, c4, c5, c6) {
       } catch (eB) {}
       if (ppi < RESO_MIN) {
         reso.lowCount++;
-        // v5.19: 15→8; v6.5: →5(列表统一"仅列前 5")
-        // v7.9: 只留**分辨率最低的 5 张**,并按 ppi 从低到高排好(原来取的是文档里最先遇到的 5 张)
-        //   这里用递增序号做 key ⇒ 不去重(每张图各占一条;同图重复置入也各自可见)
-        pfSampleAddTop(reso.samples, rec, "r" + reso.total, 5, "ppi", 1);
+        // v8.21: 全部列出(取消 v6.5 的"仅列前 5");收集后统一按 ppi 升序排序(见 res.resolution 赋值前)
+        reso.samples.push(rec);
       } else {
         reso.okCount++;
         // v8.8: 可见嵌入图有效 PPI > 610 ⇒ 计入"降到 600"清单(卡⑤徽标+按钮的数据源)。
@@ -993,8 +992,8 @@ function runPreflight(c1, c2, c3, c4, c5, c6) {
           try {
             if (item.typename === "RasterItem") {
               reso.highCount++;
-              // v8.11: 同口径的 5 条明细;dir=-1 取 ppi 最高(最占空间的)5 张
-              pfSampleAddTop(reso.highSamples, rec, "rh" + reso.total, 5, "ppi", -1);
+              // v8.21: 全部列出(取消"仅列前 5");收集后统一按 ppi 降序排序
+              reso.highSamples.push(rec);
             }
           } catch (eHc) {}
         }
@@ -1462,6 +1461,9 @@ function runPreflight(c1, c2, c3, c4, c5, c6) {
       imgs.nonNative = nn.names;
     }
     res.images = imgs;
+    // v8.21: 卡⑤两张清单全量输出 —— 遍历结束统一排序(低→高 / 高→低);比较函数失败不影响"全列出"
+    try { reso.samples.sort(function (a, b) { return a.ppi - b.ppi; }); } catch (eSrt1) {}
+    try { reso.highSamples.sort(function (a, b) { return b.ppi - a.ppi; }); } catch (eSrt2) {}
     res.resolution = reso;
     res.symbols = symbols;
     res.tiny = tiny; // v5.15: 极小字号统计

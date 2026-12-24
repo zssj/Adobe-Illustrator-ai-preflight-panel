@@ -2,11 +2,11 @@
 (function () {
   "use strict";
 
-  var JS_BUILD = "20261224-1";
+  var JS_BUILD = "20261224-2";
   // 必须与 jsx/preflight.jsx 里的 PF_BUILD 保持一致。
   // JSX 每次返回都会带上它的构建号,前端据此判断 ExtendScript 引擎里
   // 加载的是不是当前版本 —— 不一致就强制 $.evalFile 重载(见 execJsx)。
-  var JSX_BUILD = "8.20";
+  var JSX_BUILD = "8.21";
 
   // 全局错误捕获: 把任何未捕获异常显示到面板,便于定位"空白"问题
   window.onerror = function (msg, url, line, col) {
@@ -571,11 +571,10 @@
     if (rs.total === 0) {
       rsHtml = '文档<span class="dim">无位图</span>。';
     } else {
-      // v7.0: 截断提示与汇总行同一行、右对齐
-      var rsHint = (rs.lowCount > rs.samples.length) ? "仅列出前 5 张" : "";
+      // v8.21: 卡⑤两张清单全部列出(低 300 / 高 610 不再截前 5),不再显示「仅列出前 5 张」
       rsHtml = rowHead("共 <b>" + rs.total + "</b> 张图片 · 达标 <b class='good'>" + rs.okCount + "</b> 张 · <300ppi <b class='" +
         (rs.lowCount ? "warn-t" : "") + "'>" + rs.lowCount + "</b> 张" +
-        (rsHigh > 0 ? " · >610ppi <b>" + rsHigh + "</b> 张" : ""), rsHint);
+        (rsHigh > 0 ? " · >610ppi <b>" + rsHigh + "</b> 张" : ""));
       // v8.11: 两张清单共用渲染;有 bounds 的条目悬停时在 AI 画面画临时色块
       var resLi = function (s, kind) {
         var full = decodeImgName(s.name);
@@ -591,7 +590,7 @@
         rsHtml += '<div class="dim">低于 300 DPI（悬停文件名可在画面显示色块）：</div>';
         rsHtml += '<ul class="list">' + rs.samples.map(function (s) { return resLi(s, "low"); }).join("") + "</ul>";
       }
-      // v8.11: >610 的明细(ppi 最高的 5 张)+ 剩余张数
+      // v8.11: >610 的明细; v8.21: 全量列出(ppi 降序),下方「还有 N 张」仅作旧数据兜底
       var hs = rs.highSamples || [];
       if (hs.length) {
         rsHtml += '<div class="dim">高于 600 DPI：</div>';
