@@ -2,11 +2,11 @@
 (function () {
   "use strict";
 
-  var JS_BUILD = "20261224-2";
+  var JS_BUILD = "20261229-1";
   // 必须与 jsx/preflight.jsx 里的 PF_BUILD 保持一致。
   // JSX 每次返回都会带上它的构建号,前端据此判断 ExtendScript 引擎里
   // 加载的是不是当前版本 —— 不一致就强制 $.evalFile 重载(见 execJsx)。
-  var JSX_BUILD = "8.21";
+  var JSX_BUILD = "8.22";
 
   // 全局错误捕获: 把任何未捕获异常显示到面板,便于定位"空白"问题
   window.onerror = function (msg, url, line, col) {
@@ -194,6 +194,12 @@
     for (i = 0; i < 6; i++) a.push(CARD_CK[i] ? 1 : 0);
     return a.join(",");
   }
+
+  // v8.22: 卡⑤悬停色块开关 —— 独立于六卡检查开关,只控制是否向 JSX 发色块请求。
+  //   大文件清单可能上百上千行,鼠标划过会高频触发 pageItems 遍历与 app.redraw();
+  //   关掉后即时生效(不发任何 hover JSX),并清掉已残留的色块。选择存 localStorage。
+  var HOVER_ON = true;
+  try { HOVER_ON = localStorage.getItem("pf_hover") !== "0"; } catch (eHV) {}
 
   // ---------- 主流程 ----------
   // v8.0: keepNotice —— 操作后(转曲/嵌入)触发的刷新必须**保留**本次成功提示。
@@ -587,7 +593,7 @@
       };
       if (rs.samples.length) {
         // v5.0: 文件名先 URL 解码再截断显示;完整名放 title(悬停可查)
-        rsHtml += '<div class="dim">低于 300 DPI（悬停文件名可在画面显示色块）：</div>';
+        rsHtml += '<div class="dim">低于 300 DPI：</div>';
         rsHtml += '<ul class="list">' + rs.samples.map(function (s) { return resLi(s, "low"); }).join("") + "</ul>";
       }
       // v8.11: >610 的明细; v8.21: 全量列出(ppi 降序),下方「还有 N 张」仅作旧数据兜底
@@ -1022,6 +1028,7 @@
     execJsx("pfClearHoverMark(" + hoverSeq + ");", function () {});
   }
   document.addEventListener("mouseover", function (e) {
+    if (!HOVER_ON) return;
     var li = closestHoverLi(e.target);
     if (!li || li === hoverLast) return;
     hoverLast = li;
@@ -1029,6 +1036,7 @@
     hoverTimer = setTimeout(function () { showHoverMark(li); }, 120);
   });
   document.addEventListener("mouseout", function (e) {
+    if (!HOVER_ON) return;
     var li = closestHoverLi(e.target);
     if (!li) return;
     if (e.relatedTarget && li.contains && li.contains(e.relatedTarget)) return;
@@ -1056,6 +1064,16 @@
           } catch (eP) {}
         };
       })(ci);
+    }
+    // v8.22: 悬停色块开关 —— 即时生效,不影响扫描结果;关闭时清掉已残留的色块
+    var hb = $("ckHover");
+    if (hb) {
+      hb.checked = HOVER_ON;
+      hb.onchange = function () {
+        HOVER_ON = hb.checked;
+        try { localStorage.setItem("pf_hover", HOVER_ON ? "1" : "0"); } catch (eHV2) {}
+        if (!HOVER_ON) clearHoverMark();
+      };
     }
     // v8.0: 必须包一层 —— 若直接把 run 当监听器,浏览器会把 click 事件对象传进第 1 参(keepNotice),
     //       事件对象恒为真 ⇒ 手动点"开始检查"也会保留旧提示(不再是"清残留"语义)

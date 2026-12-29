@@ -1,10 +1,17 @@
-印前检查-雪糕  v8.21  (Adobe Illustrator 面板扩展)
+印前检查-雪糕  v8.22  (Adobe Illustrator 面板扩展)
 ==================================================
 
 【安装】/【六项检查】/【一键转曲】/【已知限制】的完整说明见 README.md；
 本文件自 v8.3 起只保留变更日志(首行版本号仍由发布流程读取)。
 
 【版本】
+v8.22 新增: 顶栏开关行末尾加「悬停色块」开关(默认开),控制卡⑤图片清单悬停时
+          是否在 AI 画面画红/黄色块。关闭时发一次 pfClearHoverMark 清残留色块,
+          此后 mouseover/mouseout 直接短路、不发任何 hover JSX,大文件可避免
+          逐行触发 pageItems 遍历与 app.redraw 造成的卡顿;即时生效、不重扫,
+          选择存 localStorage(pf_hover);卡⑤提示文案同步去误导。JSX 逻辑零改动。
+          版本号 JS_BUILD 20261229-1 / PF_BUILD=JSX_BUILD 8.22,
+          缓存戳 20261229a。
 v8.21 调整: 卡⑤图片分辨率的两张清单改为全部列出 —— 低于 300ppi(按 ppi 升序)、
           高于 610ppi(按 ppi 降序)不再只取前 5 张。JSX 的 reso.samples /
           highSamples 改 push 全量收集(遍历结束统一排序);前端汇总行去掉
