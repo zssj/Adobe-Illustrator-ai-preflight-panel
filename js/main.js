@@ -2,11 +2,11 @@
 (function () {
   "use strict";
 
-  var JS_BUILD = "20261229-1";
+  var JS_BUILD = "20261229-2";
   // 必须与 jsx/preflight.jsx 里的 PF_BUILD 保持一致。
   // JSX 每次返回都会带上它的构建号,前端据此判断 ExtendScript 引擎里
   // 加载的是不是当前版本 —— 不一致就强制 $.evalFile 重载(见 execJsx)。
-  var JSX_BUILD = "8.22";
+  var JSX_BUILD = "8.23";
 
   // 全局错误捕获: 把任何未捕获异常显示到面板,便于定位"空白"问题
   window.onerror = function (msg, url, line, col) {
@@ -174,6 +174,42 @@
       (hintText ? '<span class="row-h">' + esc(hintText) + "</span>" : "") + "</div>";
   }
 
+  // ---------- v8.23: 卡⑤长清单折叠(只限流 DOM,JSX 全量数据不丢) ----------
+  var RES_FOLD = 20;   // 每张清单默认先渲染前 20 条
+  var LAST_RES = null; // 本轮 d.resolution,供展开/收起取全量
+  function resLiHtml(s, kind) {
+    var full = decodeImgName(s.name);
+    var shown = truncName(full, 34);
+    var ppiShow = (typeof s.ppi === "number" && isFinite(s.ppi)) ? Math.round(s.ppi) : s.ppi;
+    var b = s.bounds;
+    var cls = b && b.length === 4 ? 'class="trunc hover-mark" data-bounds="' + b.join(",") + '" data-kind="' + kind + '"'
+      : 'class="trunc"';
+    return '<li ' + cls + ' title="' + esc(full) + '">' + esc(shown) + " — " + ppiShow + " ppi</li>";
+  }
+  function resListBlock(arr, kind, label) {
+    if (!arr || !arr.length) return "";
+    var init = arr.slice(0, RES_FOLD);
+    return '<div class="dim">' + label + '</div>' +
+      '<ul class="list" id="ulRes' + kind + '">' +
+        init.map(function (s) { return resLiHtml(s, kind); }).join("") + '</ul>' +
+      (arr.length > RES_FOLD
+        ? '<div class="action-row"><button class="btn-action btn-fold" id="btnMore' + kind +
+          '" data-kind="' + kind + '">展开全部（还有 ' + (arr.length - RES_FOLD) + ' 条）</button></div>'
+        : "");
+  }
+  function toggleResList(btn, kind) {
+    if (!LAST_RES) return;
+    var arr = kind === "high" ? (LAST_RES.highSamples || []) : (LAST_RES.samples || []);
+    var ul = $("ulRes" + kind);
+    if (!ul) return;
+    var expanded = btn.getAttribute("data-expanded") === "1";
+    var list = expanded ? arr.slice(0, RES_FOLD) : arr;
+    ul.innerHTML = list.map(function (s) { return resLiHtml(s, kind); }).join("");
+    btn.setAttribute("data-expanded", expanded ? "0" : "1");
+    btn.textContent = expanded ? ("展开全部（还有 " + (arr.length - RES_FOLD) + " 条）")
+      : ("收起（仅显示前 " + RES_FOLD + " 条）");
+  }
+
   // ---------- v8.7: 六卡检查开关 ----------
   // 卡片顺序固定为 ①画板出血 ②隐藏 ③字体 ④嵌入 ⑤分辨率 ⑥油墨叠印描边(下标 0~5)。
   // CARD_CK  = 当前勾选状态(用户改动即更新,并写 localStorage)。
@@ -238,7 +274,10 @@
       showError("扫描时间较长(超过 20 秒)。文档对象可能较多，后台仍在继续，完成后会自动显示结果。");
     }, 20000);
 
+    // v8.23: 前端往返耗时 —— 减去 JSX 侧 diag.ms.total(扫描) ≈ pfStringify/pfBase64 编码 + CEP 传输
+    var tSent = new Date().getTime();
     execJsx("runPreflight(" + ckArgs() + ");", function (data, raw) {
+      var rtMs = new Date().getTime() - tSent;
       // v8.1: 不再因超时丢弃迟到的结果 —— 照常渲染,并补一条"耗时较长"提示
       scanBusy = false;   // v8.6: 必须先解锁再分支 —— 下面有提前 return,漏了就锁死面板
       clearTimeout(timer);
@@ -251,7 +290,7 @@
         return;
       }
       try {
-        render(data);
+        render(data, rtMs, raw ? raw.length : 0);
         if (timedOut) showNotice("扫描耗时较长，结果已更新。");
       } catch (renderErr) {
         showError("渲染出错 [" + JS_BUILD + "]: " + renderErr.message);
@@ -282,7 +321,8 @@
   }
 
   // ---------- 渲染 ----------
-  function render(d) {
+  function render(d, rtMs, rawLen) {
+    LAST_RES = d.resolution || null; // v8.23: 供卡⑤展开/收起取全量样本
     // v3.9: 文件名/路径/构建号统一放底部 footer(原顶部信息条已移除)
     var foot = $("foot");
     // v7.2: 去掉常显的"JS构建 <戳>"——平时只是调试信息(版本号顶栏 <span class="ver"> 已可见;
@@ -339,6 +379,12 @@
         ' · 类型 ' + dtype + ' · 隐藏 ' + dhid + ' · 列表 ' + dcoll +
         ' · 取对象 ' + didx + ' · 其他 ' + dother + ' ms' +
         ' · 剪枝组 ' + (dsplit.pruned || 0) + evSuf + '</span>';
+      // v8.23: 编码/传输 ≈ 前端往返 - JSX 扫描耗时(含 pfStringify/pfBase64 + CEP 传输;
+      //   首次加载 JSX 时还含 $.evalFile 重载,属一次性开销)。用来量化 v8.21 全量样本成本。
+      var encMs = Math.max(0, (rtMs || 0) - (dm.total || 0));
+      var kb = rawLen ? (rawLen / 1024).toFixed(1) : "0";
+      foot.innerHTML += '<span class="fbuild">编码/传输 ≈ ' + encMs +
+        'ms · 返回 ' + kb + ' KB</span>';
     }
 
     var html = "";
@@ -581,26 +627,12 @@
       rsHtml = rowHead("共 <b>" + rs.total + "</b> 张图片 · 达标 <b class='good'>" + rs.okCount + "</b> 张 · <300ppi <b class='" +
         (rs.lowCount ? "warn-t" : "") + "'>" + rs.lowCount + "</b> 张" +
         (rsHigh > 0 ? " · >610ppi <b>" + rsHigh + "</b> 张" : ""));
-      // v8.11: 两张清单共用渲染;有 bounds 的条目悬停时在 AI 画面画临时色块
-      var resLi = function (s, kind) {
-        var full = decodeImgName(s.name);
-        var shown = truncName(full, 34);
-        var ppiShow = (typeof s.ppi === "number" && isFinite(s.ppi)) ? Math.round(s.ppi) : s.ppi;
-        var b = s.bounds;
-        var cls = b && b.length === 4 ? 'class="trunc hover-mark" data-bounds="' + b.join(",") + '" data-kind="' + kind + '"'
-          : 'class="trunc"';
-        return '<li ' + cls + ' title="' + esc(full) + '">' + esc(shown) + " — " + ppiShow + " ppi</li>";
-      };
-      if (rs.samples.length) {
-        // v5.0: 文件名先 URL 解码再截断显示;完整名放 title(悬停可查)
-        rsHtml += '<div class="dim">低于 300 DPI：</div>';
-        rsHtml += '<ul class="list">' + rs.samples.map(function (s) { return resLi(s, "low"); }).join("") + "</ul>";
-      }
+      // v8.23: 两张清单超过 20 条先渲染前 20 +「展开全部」,JSX 返回的全量数据不丢
+      rsHtml += resListBlock(rs.samples, "low", "低于 300 DPI：");
       // v8.11: >610 的明细; v8.21: 全量列出(ppi 降序),下方「还有 N 张」仅作旧数据兜底
       var hs = rs.highSamples || [];
       if (hs.length) {
-        rsHtml += '<div class="dim">高于 600 DPI：</div>';
-        rsHtml += '<ul class="list">' + hs.map(function (s) { return resLi(s, "high"); }).join("") + "</ul>";
+        rsHtml += resListBlock(hs, "high", "高于 600 DPI：");
         if (rsHigh > hs.length) rsHtml += '<div class="dim">(还有 ' + (rsHigh - hs.length) + " 张)</div>";
       }
       // v6.9: 样本截断提示按用户要求删除
@@ -993,6 +1025,8 @@
     else if (t && t.id === "btnEmbed") onEmbed();
     else if (t && t.id === "btnResample") onResample();
     else if (t && t.id === "btnRasterNN") onRasterNN();
+    else if (t && t.className && String(t.className).indexOf("btn-fold") >= 0)
+      toggleResList(t, t.getAttribute("data-kind"));
   });
 
   // v8.11: 分辨率清单悬停色块 —— 按检查时记录的 bounds 在 AI 画面画临时半透明矩形。

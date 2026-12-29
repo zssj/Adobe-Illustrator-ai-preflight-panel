@@ -64,6 +64,16 @@ body {
 .btn-action:disabled { background: #777; cursor: default; }
 
 .action-row { margin-top: 8px; }
+/* v8.23: 卡⑤长清单折叠按钮(轻量次要样式,区别于红色主动作按钮) */
+.btn-action.btn-fold {
+  background: #2d2d30;
+  color: #9fdcf9;
+  border: 1px solid #4a4a4a;
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 400;
+}
+.btn-action.btn-fold:hover { background: #37373b; }
 
 /* 转曲前的图层处理选项(复选框) */
 .chk-row {
