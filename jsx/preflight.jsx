@@ -114,7 +114,8 @@ function pfStringify(value) {
 // v8.22: 前端新增「悬停色块」开关(关闭即不发 pfHoverMark);JSX 逻辑未改,仅同步版本号。
 // v8.23: 前端卡⑤清单折叠 + 往返耗时诊断;JSX 逻辑未改,仅同步版本号。
 // v8.24: 准备阶段细分打点(fonts / clearHover / setupRest) + %TEMP%/pf_run_diag.txt 落盘。
-var PF_BUILD = "8.24";
+// v8.25: 修复准备阶段 34s 瓶颈 —— 色块对象缓存 O(1) 清理,去掉 pageItems 全量遍历与无谓 redraw。
+var PF_BUILD = "8.25";
 
 var PT2MM = 0.3527777778;     // 1 pt = 0.3528 mm
 var MAX_SCAN = 3000;          // 每类对象最多扫描数量(防大卡死)
@@ -324,10 +325,14 @@ function pfRunDiag(line) {
 // 色块创建在文档层最上方,不受剪切蒙版裁切 —— 正是"看这张图在哪"的效果。
 var PF_HOVER_NAME = "__PF_HOVER_RECT__";
 var PF_HOVER_SEQ = 0; // 前端请求序号;小的(过期)请求直接丢弃,防鼠标快速划过时回调乱序
+var PF_HOVER_OBJ = null; // v8.25: 缓存色块对象引用,清理 O(1)
 
 // 清残留(重新检查 / 动作执行 / 面板卸载时调用;失败静默)
 // seq 省略 = 内部强制清理;给了则丢弃比当前序号更早的请求
-function pfClearHoverMark(seq) {
+// v8.25: 实测(test-1.ai)旧实现每次检查无条件遍历 doc.pageItems + app.redraw() 耗 34086ms,
+//   占准备阶段 99.99%。色块只由 pfHoverMarkImpl 创建并缓存在 PF_HOVER_OBJ,
+//   直接 O(1) 删除;无缓存即无残留,不遍历、不 redraw。
+function pfClearHoverMark(seq, skipRedraw) {
   if (seq !== undefined && seq !== null && seq !== "") {
     var sq = Number(seq);
     if (!isNaN(sq)) {
@@ -335,29 +340,18 @@ function pfClearHoverMark(seq) {
       PF_HOVER_SEQ = sq;
     }
   }
-  try {
-    var items = app.activeDocument.pageItems;
-    for (var i = items.length - 1; i >= 0; i--) {
-      try { if (items[i].name === PF_HOVER_NAME) items[i].remove(); } catch (eOne) {}
-    }
-    try { app.redraw(); } catch (eR0) {}
-  } catch (e0) {}
+  if (PF_HOVER_OBJ) {
+    var removed = false;
+    try { PF_HOVER_OBJ.remove(); removed = true; } catch (eObj) {}
+    PF_HOVER_OBJ = null;
+    if (removed && !skipRedraw) { try { app.redraw(); } catch (eR0) {} }
+  }
   return pfReturn({ ok: true });
 }
 
-// v8.12: 诊断包装 —— 把每次 hover 调用结果写到 %TEMP%/pf_hover_diag.txt,
-//   便于排查"鼠标移上去没反应"(结果用 base64 记录,排障时可解码看 ok/error)。
+// v8.25: 排障已完成,移除 v8.12 的 %TEMP%/pf_hover_diag.txt 每次同步写盘
 function pfHoverMark(bounds, kind, seq) {
-  var out = pfHoverMarkImpl(bounds, kind, seq);
-  try {
-    var f = new File(Folder.temp.fsName + "/pf_hover_diag.txt");
-    f.open("w");
-    f.write("ts=" + new Date().toString() + "\n");
-    f.write("build=" + PF_BUILD + " seq=" + seq + " kind=" + kind + " bounds=" + String(bounds) + "\n");
-    f.write("result=" + out + "\n");
-    f.close();
-  } catch (eDiag) {}
-  return out;
+  return pfHoverMarkImpl(bounds, kind, seq);
 }
 
 // v8.14: bounds 是 AI 原生 visibleBounds = [left, top, right, bottom](Y 轴向上,top > bottom)。
@@ -375,7 +369,7 @@ function pfHoverMarkImpl(bounds, kind, seq) {
   }
   try {
     if (app.documents.length === 0) { res.error = "当前没有打开的文档。"; return pfReturn(res); }
-    pfClearHoverMark(); // 同一时刻只保留一个色块
+    pfClearHoverMark(undefined, true); // 同一时刻只保留一个色块;省掉创建前的 redraw
     var doc = app.activeDocument;
     var left = Number(bounds[0]), top = Number(bounds[1]);
     var right = Number(bounds[2]), bot = Number(bounds[3]);
@@ -397,6 +391,7 @@ function pfHoverMarkImpl(bounds, kind, seq) {
     try { rect = ly.pathItems.rectangle(top, left, right - left, top - bot); }
     catch (eRect) { res.error = "创建色块失败: " + String(eRect); return pfReturn(res); }
     rect.name = PF_HOVER_NAME;
+    PF_HOVER_OBJ = rect; // v8.25: 缓存引用供 O(1) 清理
     rect.stroked = false;
     rect.opacity = 45;
     // v8.12: 颜色必须匹配文档色彩空间 —— CMYKColor 填进 RGB 文档会抛错,

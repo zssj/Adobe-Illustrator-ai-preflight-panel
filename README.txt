@@ -1,10 +1,17 @@
-印前检查-雪糕  v8.24  (Adobe Illustrator 面板扩展)
+印前检查-雪糕  v8.25  (Adobe Illustrator 面板扩展)
 ==================================================
 
 【安装】/【六项检查】/【一键转曲】/【已知限制】的完整说明见 README.md；
 本文件自 v8.3 起只保留变更日志(首行版本号仍由发布流程读取)。
 
 【版本】
+v8.25 修复: 准备阶段 34086ms(占 99.99%)根因 —— pfClearHoverMark 每次检查
+          无条件遍历 doc.pageItems 全量 + app.redraw(),即使「悬停色块」开关
+          已关。改为缓存色块对象引用 PF_HOVER_OBJ,O(1) remove,无残留时
+          不遍历不 redraw;pfHoverMarkImpl 清色块时跳过 redraw(创建后统一
+          重绘一次);移除 v8.12 的 pf_hover_diag.txt 每次写盘。
+          版本号 JS_BUILD 20261229-4 / PF_BUILD=JSX_BUILD 8.25,
+          缓存戳 20261229d。
 v8.24 诊断: 准备阶段加细分打点 —— pfEnsureFonts / pfClearHoverMark / 画板+图层
           三段耗时写进 res.diag.preSplit,页脚显示「准备细分:字体 / 清色块 /
           画板/图层」;同时每次检查追加写 %TEMP%/pf_run_diag.txt(一行,含
