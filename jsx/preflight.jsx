@@ -113,7 +113,8 @@ function pfStringify(value) {
 // v8.21: 卡⑤分辨率两张清单全量列出(低 300 / 高 610 不再截前 5,遍历后统一排序)。
 // v8.22: 前端新增「悬停色块」开关(关闭即不发 pfHoverMark);JSX 逻辑未改,仅同步版本号。
 // v8.23: 前端卡⑤清单折叠 + 往返耗时诊断;JSX 逻辑未改,仅同步版本号。
-var PF_BUILD = "8.23";
+// v8.24: 准备阶段细分打点(fonts / clearHover / setupRest) + %TEMP%/pf_run_diag.txt 落盘。
+var PF_BUILD = "8.24";
 
 var PT2MM = 0.3527777778;     // 1 pt = 0.3528 mm
 var MAX_SCAN = 3000;          // 每类对象最多扫描数量(防大卡死)
@@ -305,6 +306,15 @@ function pfBase64(str) {
 function pfReturn(res) {
   try { res.build = PF_BUILD; } catch (e) {}
   return pfBase64(pfStringify(res));
+}
+
+// v8.24: 单次检查诊断追加写 %TEMP%/pf_run_diag.txt —— 供外部直接读取页脚细分耗时,
+//   不必手抄面板文字;仅追加一行,失败静默(绝不影响检查本身)。
+function pfRunDiag(line) {
+  try {
+    var f = new File(Folder.temp.fsName + "/pf_run_diag.txt");
+    if (f.open("a")) { f.writeln(new Date().toString() + " build=" + PF_BUILD + " " + line); f.close(); }
+  } catch (eRD) {}
 }
 
 // ============================================================
@@ -679,13 +689,20 @@ function runPreflight(c1, c2, c3, c4, c5, c6) {
     var allOff = !CK.ab && !CK.hd && !CK.ft && !CK.im && !CK.rs && !CK.ik;
     // v8.7.1: 诊断计时 —— 页脚显示耗时分解与访问数,用来核实"关掉的卡真的没扫"
     var t0 = new Date().getTime();
-    if (!allOff) pfEnsureFonts(); // v8.5: 每次检查前同步(数量变化才重探/重建),中途激活/安装的字体不再漏识别
+    var mFont = 0, mClear = 0; // v8.24: 准备阶段细分计时
+    if (!allOff) {
+      var tF0 = new Date().getTime();
+      pfEnsureFonts(); // v8.5: 每次检查前同步(数量变化才重探/重建),中途激活/安装的字体不再漏识别
+      mFont = new Date().getTime() - tF0;
+    }
     if (app.documents.length === 0) {
       res.error = "当前没有打开的文档，请先打开需要检查的 AI 文件。";
       return pfReturn(res);
     }
     var doc = app.activeDocument;
+    var tC0 = new Date().getTime();
     pfClearHoverMark(); // v8.11: 重新检查时清掉上一轮残留的 hover 色块
+    mClear = new Date().getTime() - tC0;
     res.ok = true;
     res.docName = doc.name;
     try { res.docPath = doc.path.fsName; } catch (e0) { res.docPath = "(文档尚未保存)"; }
@@ -1517,14 +1534,24 @@ function runPreflight(c1, c2, c3, c4, c5, c6) {
     res.bleed = bleed;
     // v8.7.1: 诊断结果 —— 页脚显示。ticks=path/text 等真正进入检查分支的次数
     //   (关掉的卡对应 ticks 不增长),vis=树遍历访问到的各类对象总数。
+    var preMs = tSetup - t0;
     res.diag = {
-      ms: { pre: tSetup - t0, walk: tWalk - tSetup, ht: tHT - tWalk,
+      ms: { pre: preMs, walk: tWalk - tSetup, ht: tHT - tWalk,
             miss: tMiss - tHT, total: new Date().getTime() - t0 },
+      preSplit: { font: mFont, clearHover: mClear, rest: preMs - mFont - mClear },
       ticks: scanTicks, vis: vN,
       split: { bleed: tBleed, ink: tInk, pruned: prunedG },
       fine: { type: tType, hid: tHid, coll: tColl, idx: tIdx },
       ev: { l: evL, g: evG } // v8.7.6: every 路径 1=生效 0=回退/未走到 -1=尝试后异常
     };
+
+    // v8.24: 落盘细分诊断,外部可直接读 %TEMP%/pf_run_diag.txt
+    pfRunDiag("doc=" + res.docName +
+      " cards=" + (CK.ab ? "1" : "0") + (CK.hd ? "1" : "0") + (CK.ft ? "1" : "0") +
+                   (CK.im ? "1" : "0") + (CK.rs ? "1" : "0") + (CK.ik ? "1" : "0") +
+      " total=" + res.diag.ms.total + " pre=" + preMs +
+      " font=" + mFont + " clearHover=" + mClear + " setupRest=" + (preMs - mFont - mClear) +
+      " walk=" + res.diag.ms.walk + " ht=" + res.diag.ms.ht + " miss=" + res.diag.ms.miss);
 
     return pfReturn(res);
   } catch (err) {

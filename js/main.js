@@ -2,11 +2,11 @@
 (function () {
   "use strict";
 
-  var JS_BUILD = "20261229-2";
+  var JS_BUILD = "20261229-3";
   // 必须与 jsx/preflight.jsx 里的 PF_BUILD 保持一致。
   // JSX 每次返回都会带上它的构建号,前端据此判断 ExtendScript 引擎里
   // 加载的是不是当前版本 —— 不一致就强制 $.evalFile 重载(见 execJsx)。
-  var JSX_BUILD = "8.23";
+  var JSX_BUILD = "8.24";
 
   // 全局错误捕获: 把任何未捕获异常显示到面板,便于定位"空白"问题
   window.onerror = function (msg, url, line, col) {
@@ -379,6 +379,11 @@
         ' · 类型 ' + dtype + ' · 隐藏 ' + dhid + ' · 列表 ' + dcoll +
         ' · 取对象 ' + didx + ' · 其他 ' + dother + ' ms' +
         ' · 剪枝组 ' + (dsplit.pruned || 0) + evSuf + '</span>';
+      // v8.24: 准备阶段细分(字体表 / 清色块 / 画板+图层)—— 定位 37s 级"准备"耗时
+      var dpre = d.diag.preSplit || {};
+      foot.innerHTML += '<span class="fbuild">准备细分:字体 ' + (dpre.font || 0) +
+        ' · 清色块 ' + (dpre.clearHover || 0) +
+        ' · 画板/图层 ' + (dpre.rest || 0) + ' ms</span>';
       // v8.23: 编码/传输 ≈ 前端往返 - JSX 扫描耗时(含 pfStringify/pfBase64 + CEP 传输;
       //   首次加载 JSX 时还含 $.evalFile 重载,属一次性开销)。用来量化 v8.21 全量样本成本。
       var encMs = Math.max(0, (rtMs || 0) - (dm.total || 0));

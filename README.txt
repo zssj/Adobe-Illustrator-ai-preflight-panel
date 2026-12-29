@@ -1,10 +1,17 @@
-印前检查-雪糕  v8.23  (Adobe Illustrator 面板扩展)
+印前检查-雪糕  v8.24  (Adobe Illustrator 面板扩展)
 ==================================================
 
 【安装】/【六项检查】/【一键转曲】/【已知限制】的完整说明见 README.md；
 本文件自 v8.3 起只保留变更日志(首行版本号仍由发布流程读取)。
 
 【版本】
+v8.24 诊断: 准备阶段加细分打点 —— pfEnsureFonts / pfClearHoverMark / 画板+图层
+          三段耗时写进 res.diag.preSplit,页脚显示「准备细分:字体 / 清色块 /
+          画板/图层」;同时每次检查追加写 %TEMP%/pf_run_diag.txt(一行,含
+          doc/cards/total/pre/font/clearHover/setupRest/walk/ht/miss),便于
+          直接读取定位"准备 37s"类问题。检查逻辑本身零改动。
+          版本号 JS_BUILD 20261229-3 / PF_BUILD=JSX_BUILD 8.24,
+          缓存戳 20261229c。
 v8.23 优化: 卡⑤两张清单超过 20 条时默认只渲染前 20 条 +「展开全部 / 收起」按钮
           (RES_FOLD=20),仅限流 DOM、JSX 全量样本与排序不变(数据不丢);展开的条目
           仍支持悬停色块(受「悬停色块」开关控制)。页脚新增「编码/传输 ≈ Nms ·
