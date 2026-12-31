@@ -111,6 +111,23 @@ label.chk input[type="checkbox"] {
   border-bottom: 1px solid #3a3a3a;
 }
 .toggles-hint { flex: 1 0 100%; font-size: 10px; color: #777; }
+/* v8.26: 一键导出印刷 PDF 常驻条 */
+.pdf-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+  padding: 8px 12px;
+  background: #1e1e1e;
+  border-bottom: 1px solid #3a3a3a;
+}
+.pdf-bar .dim { font-size: 11px; }
+/* v8.34: 三行布局 —— 动作预览 / 两个复选开关 / 全宽导出按钮 */
+.pdf-bar #pdfPlan { flex: 1 0 100%; line-height: 1.5; }
+.pdf-bar .pdf-chks { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.pdf-bar .pdf-chks .chk { white-space: nowrap; }
+.pdf-bar .btn-action { flex: 1 0 100%; padding: 8px 14px; font-size: 12px; }
 /* v8.7: 已关闭的占位卡——整卡降透明度,标题转灰,徽标用中性灰 */
 .card.card-off { opacity: 0.55; }
 .card.card-off .card-head { color: #999; }

@@ -115,7 +115,7 @@ function pfStringify(value) {
 // v8.23: 前端卡⑤清单折叠 + 往返耗时诊断;JSX 逻辑未改,仅同步版本号。
 // v8.24: 准备阶段细分打点(fonts / clearHover / setupRest) + %TEMP%/pf_run_diag.txt 落盘。
 // v8.25: 修复准备阶段 34s 瓶颈 —— 色块对象缓存 O(1) 清理,去掉 pageItems 全量遍历与无谓 redraw。
-var PF_BUILD = "8.25";
+var PF_BUILD = "8.37";
 
 var PT2MM = 0.3527777778;     // 1 pt = 0.3528 mm
 var MAX_SCAN = 3000;          // 每类对象最多扫描数量(防大卡死)
@@ -316,6 +316,14 @@ function pfRunDiag(line) {
     var f = new File(Folder.temp.fsName + "/pf_run_diag.txt");
     if (f.open("a")) { f.writeln(new Date().toString() + " build=" + PF_BUILD + " " + line); f.close(); }
   } catch (eRD) {}
+}
+
+// v8.27: 导出 PDF 诊断追加写 %TEMP%/pf_pdf_diag.txt,失败静默
+function pfPdfDiag(line) {
+  try {
+    var f = new File(Folder.temp.fsName + "/pf_pdf_diag.txt");
+    if (f.open("a")) { f.writeln(new Date().toString() + " build=" + PF_BUILD + " " + line); f.close(); }
+  } catch (ePD) {}
 }
 
 // ============================================================
@@ -1605,57 +1613,62 @@ function pfClearBlock(node, reason) {
 }
 
 // ============================================================
-// 一键转曲: 只转曲"可见且未锁定"的文字
+// 转曲内核(不回传 CEP): 只转曲"可见且未锁定"的文字
 // showAll/unlockAll 控制转曲前是否先解除隐藏/锁定;
 // v3.9: "解锁"同时覆盖图层锁定与对象级锁定(Ctrl+2)、锁定组;
 //       "显示"同时覆盖图层隐藏与对象级隐藏(Ctrl+3)。
 //       未勾选项对应的阻挡状态原样保留,该文字跳过不转。
+// v8.26: 从 pfOutlineAll 抽出,供「一键导出印刷 PDF」在副本上复用。
 // ============================================================
+function pfOutlineCore(doc, showAll, unlockAll) {
+  var res = { outlined: 0, skipped: 0, failed: 0, unlocked: 0, unhidden: 0 };
+  var sAll = (showAll === true);
+  var uAll = (unlockAll === true);
+
+  // 1. 按需解锁/显示全部图层(含子图层)
+  if (sAll || uAll) {
+    var layers = doc.layers;
+    for (var i = 0; i < layers.length; i++) pfUnlockLayer(layers[i], uAll, sAll);
+  }
+
+  // 2. 转曲文字(倒序,避免集合变化导致漏转)
+  var tfs = doc.textFrames;
+  for (var j = tfs.length - 1; j >= 0; j--) {
+    var tf = tfs[j];
+    var info = null;
+    try { info = pfBlockInfo(tf); } catch (e1) {}
+    // 按勾选状态逐层解除阻挡: 对象→组→图层可能叠多层锁定/隐藏,
+    // 旧版只解一层,遇到"锁定对象在锁定组内"会漏转(v3.3 修复),改为循环解除
+    var guardB = 0;
+    while (info && guardB++ < 10) {
+      var clearable = (info.reason === "locked" && uAll) || (info.reason === "hidden" && sAll);
+      if (!clearable || !pfClearBlock(info.node, info.reason)) break;
+      if (info.reason === "locked") res.unlocked++; else res.unhidden++;
+      try { info = pfBlockInfo(tf); } catch (e2) {}
+    }
+    if (info) { res.skipped++; continue; }
+    try { tf.createOutline(); res.outlined++; } catch (e) { res.failed++; }
+  }
+  return res;
+}
+
+// 一键转曲(原入口,行为不变)
 function pfOutlineAll(showAll, unlockAll) {
   var res = { ok: false };
   try {
     if (app.documents.length === 0) { res.error = "当前没有打开的文档。"; return pfReturn(res); }
-    var doc = app.activeDocument;
-    var sAll = (showAll === true);
-    var uAll = (unlockAll === true);
-
-    // 1. 按需解锁/显示全部图层(含子图层)
-    if (sAll || uAll) {
-      var layers = doc.layers;
-      for (var i = 0; i < layers.length; i++) pfUnlockLayer(layers[i], uAll, sAll);
-    }
-
-    // 2. 转曲文字(倒序,避免集合变化导致漏转)
-    var tfs = doc.textFrames;
-    var done = 0, skipped = 0, failed = 0, unlocked = 0, unhidden = 0;
-    for (var i = tfs.length - 1; i >= 0; i--) {
-      var tf = tfs[i];
-      var info = null;
-      try { info = pfBlockInfo(tf); } catch (e1) {}
-      // 按勾选状态逐层解除阻挡: 对象→组→图层可能叠多层锁定/隐藏,
-      // 旧版只解一层,遇到"锁定对象在锁定组内"会漏转(v3.3 修复),改为循环解除
-      var guardB = 0;
-      while (info && guardB++ < 10) {
-        var clearable = (info.reason === "locked" && uAll) || (info.reason === "hidden" && sAll);
-        if (!clearable || !pfClearBlock(info.node, info.reason)) break;
-        if (info.reason === "locked") unlocked++; else unhidden++;
-        try { info = pfBlockInfo(tf); } catch (e2) {}
-      }
-      if (info) { skipped++; continue; }
-      try { tf.createOutline(); done++; } catch (e) { failed++; }
-    }
-
+    var r = pfOutlineCore(app.activeDocument, showAll, unlockAll);
     res.ok = true;
-    res.outlined = done;
-    res.skipped = skipped;
-    res.failed = failed;
-    res.unlocked = unlocked;
-    res.unhidden = unhidden;
-    res.message = "已转曲 " + done + " 个文本框" +
-      (unlocked > 0 ? "，解除锁定 " + unlocked + " 处" : "") +
-      (unhidden > 0 ? "，取消隐藏 " + unhidden + " 处" : "") +
-      (skipped > 0 ? "，跳过 " + skipped + " 个(隐藏/锁定，未勾选对应选项)" : "") +
-      (failed > 0 ? "，失败 " + failed + " 个" : "") + "。";
+    res.outlined = r.outlined;
+    res.skipped = r.skipped;
+    res.failed = r.failed;
+    res.unlocked = r.unlocked;
+    res.unhidden = r.unhidden;
+    res.message = "已转曲 " + r.outlined + " 个文本框" +
+      (r.unlocked > 0 ? "，解除锁定 " + r.unlocked + " 处" : "") +
+      (r.unhidden > 0 ? "，取消隐藏 " + r.unhidden + " 处" : "") +
+      (r.skipped > 0 ? "，跳过 " + r.skipped + " 个(隐藏/锁定，未勾选对应选项)" : "") +
+      (r.failed > 0 ? "，失败 " + r.failed + " 个" : "") + "。";
   } catch (err) {
     res.ok = false;
     res.error = "转曲失败: " + String(err);
@@ -2369,6 +2382,457 @@ function pfResampleImages() {
   } catch (err) {
     res.ok = false;
     res.error = "降采样失败: " + String(err);
+  }
+  return pfReturn(res);
+}
+
+// ============================================================
+// v8.26: 一键导出印刷 PDF
+// 由卡片③/④/⑤勾选决定执行哪些动作:
+//   ③字体 → pfOutlineCore(转曲)
+//   ④嵌入 → pfEmbedPdfCore(嵌入链接图,矢量链接不栅格化)
+//   ⑤分辨率 → PDFSaveOptions 降采样(>610dpi → 600dpi)
+// v8.31: showAll 形参保留兼容但导出路径恒按 false 处理 —— 不能因转曲时的
+//        「显示全部」把隐藏图层/对象显示出来。
+// v8.35: 仅"保持隐藏"不够(Illustrator 仍会把隐藏图层写成 OFF 的 OCG 图层,
+//        下游合成丢失 /OCProperties 后会显形);导出前先在副本上调用
+//        pfStripHiddenForPdf 彻底删除隐藏图层/对象,再执行勾选动作。
+// 在「同目录临时副本」上执行(Illustrator Document 无 duplicate 方法,
+// 用 File.copy + app.open 替代;同目录保证相对链接路径不失效),
+// 输出到原目录「原名-已转曲.pdf」,关闭副本并删除临时文件,
+// 恢复原文档为 activeDocument —— 原文档完全不动。
+// ============================================================
+
+// PDF 交付路径的链接图嵌入: 位图与矢量链接都直接 embed(),不栅格化,
+// 矢量链接保留矢量(与 pfEmbedAll 的 300dpi 栅格化口径不同,避免印刷发虚)。
+function pfEmbedPdfCore(doc) {
+  var res = { embedded: 0, vectorKept: 0, failed: 0, failedNames: [], skippedHidden: 0 };
+  var pls = doc.placedItems;
+  for (var i = pls.length - 1; i >= 0; i--) {
+    var it = pls[i];
+    // v8.31: 隐藏图层/隐藏组/Ctrl+3 隐藏对象不进 PDF,不嵌入(避免无谓耗时与缺源误报)
+    var blk = null;
+    try { blk = pfBlockInfo(it); } catch (eB) {}
+    if (blk && blk.reason === "hidden") { res.skippedHidden++; continue; }
+    var name = "", fp = "";
+    try { name = String(it.name); } catch (e1) {}
+    try { fp = String(it.file.fsName); } catch (e2) {}
+    if (!name) name = fp || ("(链接图" + (i + 1) + ")");
+    var ext = "", dot = fp.lastIndexOf(".");
+    if (dot >= 0) ext = fp.substring(dot + 1).toLowerCase();
+    if (ext === "pdf" || ext === "ai" || ext === "eps") res.vectorKept++;
+    try { it.embed(); res.embedded++; }
+    catch (e) { res.failed++; res.failedNames.push(name); }
+  }
+  return res;
+}
+
+// ============================================================
+// v8.35: 导出前彻底删除副本中的隐藏图层与隐藏对象
+// 背景: Illustrator 存 PDF/X-4 时会把隐藏图层写成 OFF 状态的 OCG 图层,
+//       内容仍留在 PDF 里;下游合成/转换工具一旦丢失 /OCProperties,
+//       隐藏内容(如尺寸标注)就会显形。仅"保持隐藏"不够,必须删除。
+// 只在临时副本上调用;失败项点名不静默;空文档守卫防静默产出空白 PDF。
+// 返回 { layers, items, unlocked, failed, failedNames, visibleLeft }
+// ============================================================
+function pfStripHiddenForPdf(doc) {
+  var res = { layers: 0, items: 0, unlocked: 0, failed: 0, failedNames: [], emptyKept: 0, visibleLeft: 0 };
+
+  function unlockNode(node) {
+    try {
+      if (node.locked === true) { node.locked = false; res.unlocked++; return true; }
+    } catch (e) {}
+    return false;
+  }
+  function safeName(node, fallback) {
+    var n = "";
+    try { n = String(node.name); } catch (e) {}
+    return n || fallback;
+  }
+
+  // v8.36: 图层本身删不掉时(模板层/锁定层/PDF 导入层),清空其内全部对象
+  function clearAllItems(container, path) {
+    var list = null;
+    try { list = container.pageItems; } catch (e) {
+      res.failed++;
+      res.failedNames.push("图层 " + path + " 内容无法访问");
+      pfPdfDiag("STRIP_LAYER_ACCESS_FAIL " + path + " err=" + String(e));
+      return;
+    }
+    for (var i = list.length - 1; i >= 0; i--) {
+      var it = null;
+      try { it = list[i]; } catch (e2) { continue; }
+      var lk = false, tn = "";
+      try { lk = (it.locked === true); } catch (e3) {}
+      try { tn = String(it.typename); } catch (e4) {}
+      var nm = path ? (path + " / " + safeName(it, "(" + tn + ")"))
+                    : safeName(it, "(" + tn + ")");
+      if (lk) unlockNode(it);
+      try { it.remove(); res.items++; }
+      catch (eRm) {
+        // v8.37: 祖先组/图层锁定同样会报 "Target layer cannot be modified"
+        var p = null;
+        try { p = it.parent; } catch (eP) {}
+        var guard = 0;
+        while (p && guard++ < 20) {
+          unlockNode(p);
+          try { p = p.parent; } catch (eP2) { break; }
+        }
+        try { it.remove(); res.items++; }
+        catch (eRm2) {
+          res.failed++;
+          res.failedNames.push("对象 " + nm);
+          pfPdfDiag("STRIP_ITEM_FAIL " + nm + " err=" + String(eRm2));
+        }
+      }
+    }
+  }
+
+  // 1) 隐藏图层(含子图层),从后往前删;可见图层递归检查子图层
+  function stripLayers(container, path) {
+    var lys = null;
+    try { lys = container.layers; } catch (e) { return; }
+    for (var i = lys.length - 1; i >= 0; i--) {
+      var ly = null;
+      try { ly = lys[i]; } catch (e2) { continue; }
+      var vis = true;
+      try { vis = (ly.visible !== false); } catch (e3) { vis = true; }
+      var full = path ? (path + " / " + safeName(ly, "(未命名图层)"))
+                      : safeName(ly, "(未命名图层)");
+      if (!vis) {
+        unlockNode(ly);
+        // v8.37: Illustrator 禁止修改/删除隐藏图层("Trying to delete hidden layer" /
+        //        "Target layer cannot be modified");副本上必须先临时显示再操作。
+        //        后续 remove 成功则整层消失,失败也会清空内容,不会让标注进 PDF。
+        try { ly.visible = true; } catch (eVis) {
+          pfPdfDiag("STRIP_LAYER_SHOW_FAIL " + full + " err=" + String(eVis));
+        }
+        try { ly.remove(); res.layers++; continue; }
+        catch (eRm) {
+          pfPdfDiag("STRIP_LAYER_FAIL " + full + " err=" + String(eRm));
+          // v8.36: 模板层/锁定层/PDF 导入层可能不允许 remove();降级清空层内全部对象
+          try { ly.isTemplateLayer = false; } catch (eT) {}
+          unlockNode(ly);
+          clearAllItems(ly, full);
+          stripLayers(ly, full);
+          try { ly.remove(); res.layers++; continue; }
+          catch (eRm2) {
+            pfPdfDiag("STRIP_LAYER_KEPT_EMPTY " + full + " err=" + String(eRm2));
+            res.emptyKept++;
+            try { ly.visible = false; } catch (eH) {} // 空层恢复隐藏
+          }
+        }
+      } else {
+        stripLayers(ly, full);
+      }
+    }
+  }
+  stripLayers(doc, "");
+
+  // 2) 对象级隐藏(Ctrl+3 / 隐藏组): 递归遍历 pageItems,从后往前删
+  function stripItems(container, path) {
+    var list = null;
+    try { list = container.pageItems; } catch (e) { return; }
+    for (var i = list.length - 1; i >= 0; i--) {
+      var it = null;
+      try { it = list[i]; } catch (e2) { continue; }
+      var hid = false, lk = false, tn = "";
+      try { hid = (it.hidden === true); } catch (e3) {}
+      try { lk = (it.locked === true); } catch (e4) {}
+      try { tn = String(it.typename); } catch (e5) {}
+      var nm = path ? (path + " / " + safeName(it, "(" + tn + ")"))
+                    : safeName(it, "(" + tn + ")");
+      if (hid) {
+        if (lk) unlockNode(it);
+        try { it.remove(); res.items++; continue; }
+        catch (eRm) {
+          res.failed++;
+          res.failedNames.push("对象 " + nm);
+          continue;
+        }
+      }
+      if (tn === "GroupItem") {
+        if (lk) unlockNode(it); // 组内可能有锁定隐藏对象,副本上先解锁
+        stripItems(it, nm);
+      }
+    }
+  }
+  stripItems(doc, "");
+
+  // 3) 空内容守卫: 沿 parent 链判隐藏(含祖先组/图层),统计删除后可见对象
+  function isHiddenChain(node) {
+    var p = node, guard = 0;
+    while (p && guard++ < 40) {
+      var tn = "";
+      try { tn = p.typename; } catch (e1) { break; }
+      if (tn === "Document") break;
+      try { if (p.visible === false || p.hidden === true) return true; } catch (e2) {}
+      try { p = p.parent; } catch (e3) { break; }
+    }
+    return false;
+  }
+  function countVisible(container) {
+    var n = 0, list = null;
+    try { list = container.pageItems; } catch (e) { return 0; }
+    for (var i = 0; i < list.length; i++) {
+      var it = null;
+      try { it = list[i]; } catch (e2) { continue; }
+      if (isHiddenChain(it)) continue;
+      n++;
+      var tn = "";
+      try { tn = String(it.typename); } catch (e3) {}
+      if (tn === "GroupItem") n += countVisible(it);
+    }
+    return n;
+  }
+  res.visibleLeft = countVisible(doc);
+  if (res.visibleLeft === 0) {
+    // 兜底: 部分版本 doc.pageItems 不含子图层对象,补扫可见图层树
+    function countLayerTree(container) {
+      var n = 0, sub = null;
+      try { sub = container.layers; } catch (e) { return 0; }
+      for (var i = 0; i < sub.length; i++) {
+        var ly = sub[i], vis = true;
+        try { vis = (ly.visible !== false); } catch (e2) {}
+        if (!vis) continue;
+        n += countVisible(ly);
+        n += countLayerTree(ly);
+      }
+      return n;
+    }
+    res.visibleLeft = countLayerTree(doc);
+  }
+  return res;
+}
+
+// v8.35: 导出后兜底自检 —— PDF 是否仍含非空的 OFF OCG 图层列表
+// 分块扫字节,避免一次性把大 PDF 读入 ExtendScript 字符串;仅告警不阻断。
+function pfPdfHasOffOcg(file) {
+  var f = new File(file.fsName);
+  try {
+    if (!f.open("r")) return false;
+    f.encoding = "BINARY";
+    var hasOC = false, tail = "";
+    while (!f.eof) {
+      var chunk = f.read(262144);
+      if (!chunk || !chunk.length) break;
+      var buf = tail + chunk;
+      if (!hasOC && buf.indexOf("/OCProperties") >= 0) hasOC = true;
+      if (hasOC && /\/OFF\s*\[\s*[^\]\s>]/.test(buf)) { f.close(); return true; }
+      tail = buf.substring(buf.length - 64);
+    }
+    f.close();
+  } catch (e) {}
+  return false;
+}
+
+function pfOneClickPdf(doOutline, doEmbed, doResample, showAll, unlockAll, closeOrig, keepEdit) {
+  var res = { ok: false, steps: [] };
+  var cDo = (closeOrig === true || closeOrig === 1 || closeOrig === "1");
+  var kDo = (keepEdit === true || keepEdit === 1 || keepEdit === "1");
+  pfPdfDiag("ENTER outline=" + doOutline + " embed=" + doEmbed + " resample=" + doResample +
+    " show=" + showAll + " unlock=" + unlockAll + " closeOrig=" + cDo + " keepEdit=" + kDo);
+  if (app.documents.length === 0) {
+    res.error = "当前没有打开的文档。";
+    pfPdfDiag("ABORT no document");
+    return pfReturn(res);
+  }
+  var orig = app.activeDocument;
+  var srcFile = null;
+  try { srcFile = orig.fullName; } catch (eF) {}
+  pfPdfDiag("SRC " + (srcFile ? String(srcFile.fsName) : "(null)"));
+  if (!srcFile || !String(srcFile.fsName)) {
+    res.error = "当前文档尚未保存，请先保存后再导出 PDF。";
+    pfPdfDiag("ABORT unsaved document");
+    return pfReturn(res);
+  }
+  // 临时副本来自磁盘文件,若当前文档有未保存改动会导出旧版 —— 直接拦下
+  try {
+    if (orig.saved === false) {
+      res.error = "当前文档有未保存的修改，请先保存后再导出 PDF。";
+      pfPdfDiag("ABORT unsaved changes");
+      return pfReturn(res);
+    }
+  } catch (eS) {}
+
+  var oDo = (doOutline === true || doOutline === 1 || doOutline === "1");
+  var eDo = (doEmbed === true || doEmbed === 1 || doEmbed === "1");
+  var rDo = (doResample === true || doResample === 1 || doResample === "1");
+  if (!oDo && !eDo && !rDo) {
+    res.error = "未勾选卡③字体、卡④嵌入或卡⑤分辨率，无需执行。";
+    pfPdfDiag("ABORT no step checked");
+    return pfReturn(res);
+  }
+
+  var copy = null, savedDlg = null, tmp = null;
+  try {
+    var base = String(srcFile.name);
+    var dot = base.lastIndexOf(".");
+    var ext = (dot > 0) ? base.substring(dot) : ".ai";
+    if (dot > 0) base = base.substring(0, dot);
+    var dir = srcFile.parent;
+    var dst = new File(dir.fsName + "/" + base + "-已转曲.pdf");
+    var seq = 2;
+    while (dst.exists && seq < 100) {
+      dst = new File(dir.fsName + "/" + base + "-已转曲_" + seq + ".pdf");
+      seq++;
+    }
+    pfPdfDiag("DST " + String(dst.fsName) + " exists=" + dst.exists);
+    if (dst.exists) { res.error = "目标文件已存在且序号用尽，请手动清理后重试。"; return pfReturn(res); }
+
+    savedDlg = app.displayDialogs;
+    try { app.displayDialogs = DialogModes.NO; } catch (eD0) {}
+
+    // 同目录临时副本: 与原文件保持相同相对路径,链接图不会失效
+    tmp = new File(dir.fsName + "/_pf_tmp_" + (new Date().getTime()) + "_" + base + ext);
+    if (!srcFile.copy(tmp)) throw new Error("无法创建临时副本 " + tmp.name);
+    pfPdfDiag("TMP_COPY " + String(tmp.fsName));
+    copy = app.open(tmp);
+    if (!copy) throw new Error("无法打开临时副本 " + tmp.name);
+    try { app.activeDocument = copy; } catch (eA) {}
+    pfPdfDiag("TMP_OPEN ok");
+
+    // v8.35: 在临时副本上彻底删除隐藏图层/对象,再执行后续导出动作。
+    // 原文件与原文档标签页完全不动;副本在 finally 中关闭并删除。
+    var st = pfStripHiddenForPdf(copy);
+    res.strippedLayers = st.layers;
+    res.strippedItems = st.items;
+    pfPdfDiag("STRIP layers=" + st.layers + " items=" + st.items +
+      " unlocked=" + st.unlocked + " failed=" + st.failed +
+      " emptyKept=" + st.emptyKept + " visibleLeft=" + st.visibleLeft);
+    if (st.failed > 0) {
+      throw new Error("有 " + st.failed + " 处隐藏内容无法删除（" +
+        st.failedNames.slice(0, 5).join("、") + (st.failedNames.length > 5 ? " 等" : "") +
+        "），已中止导出以防隐藏内容进入 PDF");
+    }
+    if (st.visibleLeft === 0) {
+      throw new Error("删除隐藏内容后文档已无可见对象，已中止导出（原文件未改动）");
+    }
+    res.steps.push("已删除 " + st.layers + " 个隐藏图层 / " + st.items + " 个隐藏对象" +
+      (st.emptyKept > 0 ? "（另清空 " + st.emptyKept + " 个无法移除的空图层）" : ""));
+
+    if (oDo) {
+      // v8.31: 导出 PDF 强制 showAll=false —— 隐藏内容不输出 PDF,无需转曲;
+      // 若沿用面板「显示全部」会 layer.visible=true,导致隐藏图层被显示进 PDF。
+      var o = pfOutlineCore(copy, false, unlockAll);
+      res.outlined = o.outlined;
+      res.outlineSkipped = o.skipped;
+      res.outlineFailed = o.failed;
+      res.steps.push("转曲 " + o.outlined + " 个可见文本框" +
+        (o.skipped > 0 ? "（跳过 " + o.skipped + " 个隐藏/锁定，保持隐藏）" : "") +
+        (o.failed > 0 ? "（失败 " + o.failed + " 个）" : ""));
+      pfPdfDiag("OUTLINE done=" + o.outlined + " skip=" + o.skipped + " fail=" + o.failed + " keepHidden=true");
+    }
+    if (eDo) {
+      var e = pfEmbedPdfCore(copy);
+      res.embedded = e.embedded;
+      res.vectorKept = e.vectorKept;
+      res.embedFailed = e.failed;
+      res.embedFailedNames = e.failedNames;
+      res.steps.push("嵌入 " + e.embedded + " 张可见链接图（矢量链接不栅格化" +
+        (e.skippedHidden > 0 ? "，跳过 " + e.skippedHidden + " 张隐藏" : "") + "）" +
+        (e.failed > 0 ? "（失败 " + e.failed + " 张：" + e.failedNames.join("、") + "）" : ""));
+      pfPdfDiag("EMBED done=" + e.embedded + " vector=" + e.vectorKept + " skipHidden=" +
+        e.skippedHidden + " fail=" + e.failed);
+    }
+
+    // 印刷交付参数: PDF/X-4(保留活透明与专色)、无损压缩、无 AI 编辑数据
+    var po = new PDFSaveOptions();
+    try { po.compatibility = PDFCompatibility.ACROBAT8; } catch (eC) {}
+    var stdSet = false;
+    // v8.34: 「保留 Illustrator 编辑功能」与 PDF/X 标准互斥(PDF/X 禁止嵌入 AI 私有数据),
+    // 勾选时自动切标准 PDF(PDFXNONE)并开启 preserveEditability。
+    if (kDo) {
+      try { po.pDFXStandard = PDFXStandard.PDFXNONE; stdSet = true; } catch (eX0) {}
+      po.preserveEditability = true;
+    } else {
+      try { po.pDFXStandard = PDFXStandard.PDFX42007; stdSet = true; } catch (eX) {
+        try { po.pDFXStandard = PDFXStandard.PDFX42010; stdSet = true; } catch (eX2) {}
+      }
+      po.preserveEditability = false;
+    }
+    // 卡⑤勾选: 与面板「降到 600 DPI」同口径 —— 有效分辨率 >610dpi 的图降为 600dpi
+    if (rDo) {
+      var dm = null;
+      try { dm = DownsampleMethod.BICUBICDOWNSAMPLE; } catch (eDM) {
+        try { dm = DownsampleMethod.AVERAGEDOWNSAMPLE; } catch (eDM2) {}
+      }
+      po.colorDownsampling = 600;
+      po.colorDownsamplingImageThreshold = 610;
+      po.grayscaleDownsampling = 600;
+      po.grayscaleDownsamplingImageThreshold = 610;
+      po.monochromeDownsampling = 600;
+      po.monochromeDownsamplingImageThreshold = 610;
+      if (dm !== null) {
+        try { po.colorDownsamplingMethod = dm; } catch (eM1) {}
+        try { po.grayscaleDownsamplingMethod = dm; } catch (eM2) {}
+        try { po.monochromeDownsamplingMethod = dm; } catch (eM3) {}
+      }
+      res.steps.push(">610dpi 图片降到 600dpi（双立方）");
+      pfPdfDiag("RESAMPLE 600/610 method=" + String(dm));
+    } else {
+      po.colorDownsampling = 0;
+      po.grayscaleDownsampling = 0;
+      po.monochromeDownsampling = 0;
+    }
+    try { po.colorCompression = CompressionQuality.ZIP8BIT; } catch (eZ1) {}
+    try { po.grayscaleCompression = CompressionQuality.ZIP8BIT; } catch (eZ2) {}
+    try { po.monochromeCompression = MonochromeCompression.CCIT4; } catch (eZ3) {}
+    try { po.viewAfterSaving = false; } catch (eV) {}
+    try { po.artboardRange = ""; } catch (eAR) {}
+    pfPdfDiag("SAVE opts stdSet=" + stdSet + " std=" + String(po.pDFXStandard) +
+      " editable=" + po.preserveEditability + " down=" + po.colorDownsampling +
+      " thr=" + po.colorDownsamplingImageThreshold);
+
+    var pdfxOk = !kDo, saveErr = "";
+    try {
+      copy.saveAs(dst, po);
+      if (!dst.exists || dst.length === 0) throw new Error("saveAs 返回后目标文件不存在或为空");
+    } catch (eSave) {
+      saveErr = String(eSave);
+      pfPdfDiag("PDFX_SAVE_FAIL " + saveErr);
+      // PDF/X-4 校验失败(如缺输出意图/配置冲突) → 降级为标准 PDF 重试,如实点名
+      try { po.pDFXStandard = PDFXStandard.PDFXNONE; } catch (eN) {}
+      copy.saveAs(dst, po);
+      if (!dst.exists || dst.length === 0) throw new Error("降级保存后目标文件仍不存在或为空");
+      pdfxOk = false;
+    }
+    pfPdfDiag("SAVE_OK " + String(dst.fsName) + " bytes=" + dst.length + " pdfx=" + pdfxOk);
+    // v8.35: 兜底自检 —— 导入 PDF 自带 OCG 等非隐藏对象来源仍可能留下 OFF 图层
+    var offWarn = pfPdfHasOffOcg(dst);
+    res.offLayerWarn = offWarn;
+    pfPdfDiag("OFF_OCG_WARN " + offWarn);
+    res.ok = true;
+    res.pdfx = pdfxOk;
+    res.savedPath = dst.fsName;
+    res.message = "已导出 " + dst.name + "（" +
+      (kDo ? "标准 PDF + 保留 AI 编辑数据（非 PDF/X-4）"
+           : (pdfxOk ? "PDF/X-4" : "标准 PDF；PDF/X-4 校验未通过，交印厂前请确认标准")) +
+      "）：" + res.steps.join("；") + "。原文件磁盘内容未改动" +
+      (cDo ? "，已关闭原文件标签页。" : "。") +
+      (offWarn ? " ⚠ 导出 PDF 仍含关闭的 OCG 图层，请复核图层面板。" : "");
+  } catch (err) {
+    res.ok = false;
+    res.error = "导出 PDF 失败: " + String(err);
+    pfPdfDiag("FAIL " + String(err));
+  } finally {
+    if (copy) { try { copy.close(SaveOptions.DONOTSAVECHANGES); } catch (eCl) {} }
+    if (tmp && tmp.exists) { try { tmp.remove(); } catch (eRm) {} }
+    // v8.32: 仅导出成功才关闭原文件标签页(DONOTSAVECHANGES,不删磁盘文件);
+    // 失败时不关,保留用户当前工作上下文。
+    if (cDo && res.ok) {
+      try {
+        orig.close(SaveOptions.DONOTSAVECHANGES);
+        pfPdfDiag("CLOSE_ORIG ok");
+      } catch (eCO) {
+        try { app.activeDocument = orig; } catch (eRst2) {}
+        pfPdfDiag("CLOSE_ORIG_FAIL " + String(eCO));
+      }
+    } else {
+      try { app.activeDocument = orig; } catch (eRst) {}
+    }
+    if (savedDlg !== null) { try { app.displayDialogs = savedDlg; } catch (eD1) {} }
+    pfPdfDiag("FINISH ok=" + res.ok);
   }
   return pfReturn(res);
 }

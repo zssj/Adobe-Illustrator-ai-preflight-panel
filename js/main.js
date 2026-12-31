@@ -2,11 +2,11 @@
 (function () {
   "use strict";
 
-  var JS_BUILD = "20261229-4";
+  var JS_BUILD = "20261231-12";
   // 必须与 jsx/preflight.jsx 里的 PF_BUILD 保持一致。
   // JSX 每次返回都会带上它的构建号,前端据此判断 ExtendScript 引擎里
   // 加载的是不是当前版本 —— 不一致就强制 $.evalFile 重载(见 execJsx)。
-  var JSX_BUILD = "8.25";
+  var JSX_BUILD = "8.37";
 
   // 全局错误捕获: 把任何未捕获异常显示到面板,便于定位"空白"问题
   window.onerror = function (msg, url, line, col) {
@@ -254,10 +254,13 @@
     scanBusy = true;
     $("btnRun").disabled = true;
     $("loading").classList.remove("hidden");
-    $("error").classList.add("hidden");
-    // v5.2: 顺带清掉残留的旧成功提示,避免绿条挂在新一轮结果上
-    // v8.0: 操作后刷新时保留(keepNotice=true)
-    if (!keepNotice) $("notice").classList.add("hidden");
+    // v8.36: keepNotice=true 时同时保留错误条 —— execAction 失败后调 run(true),
+    //        原先无条件隐藏 #error,导致导出失败却"没有报错";
+    //        成功路径 showNotice() 已主动隐藏 #error,不会残留旧错误。
+    if (!keepNotice) {
+      $("error").classList.add("hidden");
+      $("notice").classList.add("hidden");
+    }
     $("results").innerHTML = "";
     $("foot").innerHTML = "";
 
@@ -903,6 +906,7 @@
           : ("操作失败。返回: " + String(raw).substring(0, 120)));
       }
       run(true); // v8.0: 刷新检查结果(保留本次操作的成功提示;内部会恢复按钮、隐藏 loading)
+      updatePdfBar(); // v8.26: 恢复静态导出按钮的启用状态(execAction 会禁用所有 .btn-action)
     });
   }
 
@@ -913,6 +917,12 @@
     if (localStorage.getItem("pf_chkShow") !== null) CHK_SHOW = localStorage.getItem("pf_chkShow") === "1";
     if (localStorage.getItem("pf_chkUnlock") !== null) CHK_UNLOCK = localStorage.getItem("pf_chkUnlock") === "1";
   } catch (eLS) {}
+  // v8.34: 导出后关闭原文件标签页(默认不勾;仅关闭标签,不删磁盘文件)
+  var CLOSE_ORIG = false;
+  try { CLOSE_ORIG = localStorage.getItem("pf_closeOrig") === "1"; } catch (eCO) {}
+  // v8.34: 保留 Illustrator 编辑功能(默认不勾;与 PDF/X-4 互斥,勾选切标准 PDF)
+  var KEEP_EDIT = false;
+  try { KEEP_EDIT = localStorage.getItem("pf_keepEdit") === "1"; } catch (eKE) {}
 
   // v8.20: 原 v5.6 的文档指纹(lastDocKey/docKey)已移除 —— 自动检查全部取消,
   //        只在点击「开始检查」时扫描(详见 DOMContentLoaded)。
@@ -1023,6 +1033,54 @@
     });
   }
 
+  // v8.34: 一键导出印刷 PDF —— 执行内容完全由卡③/④/⑤勾选决定
+  function pdfStepFlags() {
+    return {
+      outline: !!CARD_CK[2],
+      embed: !!CARD_CK[3],
+      resample: !!CARD_CK[4]
+    };
+  }
+  function updatePdfBar() {
+    var f = pdfStepFlags();
+    var plan = $("pdfPlan"), btn = $("btnPdfOut");
+    if (!plan || !btn) return;
+    var steps = ["删除隐藏内容"];
+    if (f.outline) steps.push("文字转曲");
+    if (f.embed) steps.push("链接图嵌入");
+    if (f.resample) steps.push("图片降到 600 DPI");
+    plan.textContent = steps.length
+      ? "将执行：" + steps.join(" · ") + " → 输出 PDF/X-4"
+      : "请勾选 ③字体 / ④嵌入 / ⑤分辨率 以选择导出动作";
+    btn.disabled = !steps.length || actionBusy;
+  }
+  function onPdfOut() {
+    var f = pdfStepFlags();
+    if (!f.outline && !f.embed && !f.resample) return;
+    var unlockAll = $("chkUnlockAll") ? $("chkUnlockAll").checked : CHK_UNLOCK;
+    var closeOrig = $("ckCloseOrig") ? $("ckCloseOrig").checked : CLOSE_ORIG;
+    var keepEdit = $("ckKeepEdit") ? $("ckKeepEdit").checked : KEEP_EDIT;
+    var msg = "将在文档副本上执行（原文件不动）：";
+    msg += "\n· 彻底删除隐藏图层与隐藏对象（含隐藏组/Ctrl+3；防下游合成丢失图层开关后显形）";
+    if (f.outline) msg += "\n· 可见文字转曲（" +
+      (unlockAll ? "解锁全部" : "不改动锁定状态") + "）";
+    if (f.embed) msg += "\n· 可见链接图嵌入（矢量链接保留矢量，不栅格化）";
+    if (f.resample) msg += "\n· 图片降采样（有效分辨率 >610dpi 降到 600dpi，双立方）";
+    msg += "\n输出：原目录「原名-已转曲.pdf」，" +
+      (keepEdit
+        ? "标准 PDF（非 PDF/X-4，保留 Illustrator 编辑数据，文件显著增大）"
+        : "PDF/X-4、不保留 AI 编辑数据、" + (f.resample ? "按上述降采样" : "不降采样") + "、无损压缩") +
+      "，原文件磁盘内容不动。";
+    if (closeOrig) msg += "\n导出后关闭原文件标签页（不删除磁盘文件）。";
+    msg += "\n确定继续？";
+    customConfirm(msg, function () {
+      execAction("pfOneClickPdf(" + (f.outline ? "true" : "false") + ", " +
+        (f.embed ? "true" : "false") + ", " + (f.resample ? "true" : "false") +
+        ", false, " + (unlockAll ? "true" : "false") + ", " +
+        (closeOrig ? "true" : "false") + ", " + (keepEdit ? "true" : "false") + ");", "PDF 已导出。");
+    });
+  }
+
   // 事件委托: 处理动态生成的按钮
   document.addEventListener("click", function (e) {
     var t = e.target;
@@ -1030,6 +1088,7 @@
     else if (t && t.id === "btnEmbed") onEmbed();
     else if (t && t.id === "btnResample") onResample();
     else if (t && t.id === "btnRasterNN") onRasterNN();
+    else if (t && t.id === "btnPdfOut") onPdfOut();
     else if (t && t.className && String(t.className).indexOf("btn-fold") >= 0)
       toggleResList(t, t.getAttribute("data-kind"));
   });
@@ -1101,8 +1160,27 @@
             for (i = 0; i < 6; i++) s += CARD_CK[i] ? "1" : "0";
             localStorage.setItem("pf_cards", s);
           } catch (eP) {}
+          if (idx === 2 || idx === 3 || idx === 4) updatePdfBar(); // v8.34: ③/④/⑤ 改动即时反映到导出动作预览
         };
       })(ci);
+    }
+    // v8.34: 导出后关闭原文件开关 —— 默认不勾,持久化
+    var co = $("ckCloseOrig");
+    if (co) {
+      co.checked = CLOSE_ORIG;
+      co.onchange = function () {
+        CLOSE_ORIG = co.checked;
+        try { localStorage.setItem("pf_closeOrig", CLOSE_ORIG ? "1" : "0"); } catch (eCO2) {}
+      };
+    }
+    // v8.34: 保留 AI 编辑功能开关 —— 默认不勾,持久化
+    var ke = $("ckKeepEdit");
+    if (ke) {
+      ke.checked = KEEP_EDIT;
+      ke.onchange = function () {
+        KEEP_EDIT = ke.checked;
+        try { localStorage.setItem("pf_keepEdit", KEEP_EDIT ? "1" : "0"); } catch (eKE2) {}
+      };
     }
     // v8.22: 悬停色块开关 —— 即时生效,不影响扫描结果;关闭时清掉已残留的色块
     var hb = $("ckHover");
@@ -1120,5 +1198,6 @@
     // v8.20: 取消自动检查 —— 移除「打开面板自动检查一次」与「面板获得焦点时比对文档指纹、
     //        切换文档自动重扫」两处逻辑。现在只有点击「开始检查」才会扫描。
     $("foot").innerHTML = '<span class="fpath">点击「开始检查」扫描当前文档</span>';
+    updatePdfBar();
   });
 })();

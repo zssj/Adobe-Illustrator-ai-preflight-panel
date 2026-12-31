@@ -1,10 +1,100 @@
-印前检查-雪糕  v8.25  (Adobe Illustrator 面板扩展)
+印前检查-雪糕  v8.37  (Adobe Illustrator 面板扩展)
 ==================================================
 
 【安装】/【六项检查】/【一键转曲】/【已知限制】的完整说明见 README.md；
 本文件自 v8.3 起只保留变更日志(首行版本号仍由发布流程读取)。
 
 【版本】
+v8.37 修复: 隐藏图层内对象仍删不掉 —— 诊断日志确诊 Illustrator 拒绝
+          修改/删除隐藏图层("Trying to delete hidden layer" /
+          "Target layer cannot be modified")。副本上处理隐藏图层前先临时
+          ly.visible=true 再删;清空内容后仍删不掉则恢复隐藏空层。对象
+          删除失败时追加沿 parent 链解锁组/层后重试一次。
+          版本号 JS_BUILD 20261231-12 / PF_BUILD=JSX_BUILD 8.37,
+          缓存戳 20261231l。
+v8.36 修复: v8.35 导出中止且面板"没有报错" —— 两处根因:
+          1) js/main.js run(keepNotice=true) 无条件隐藏 #error,
+             execAction 失败后紧接 run(true) 把红色错误条抹掉;
+             现 keepNotice=true 时同时保留 #error(成功路径 showNotice
+             已主动隐藏它,不会残留)。
+          2) 打开 PDF 在 AI 中导出的「尺寸标注」隐藏图层 ly.remove()
+             抛错(模板层/PDF 导入层/锁定层),v8.35 直接中止。
+             现降级: 记具体异常到 pf_pdf_diag → 尝试解模板/锁定 →
+             clearAllItems 清空层内全部对象 → 再试删图层;仍删不掉则
+             保留空层并点名,不再阻断导出。内容访问失败仍计 failed 中止。
+          版本号 JS_BUILD 20261231-11 / PF_BUILD=JSX_BUILD 8.36,
+          缓存戳 20261231k。
+v8.35 修复: 隐藏图层经下游合成后显形 —— 根因是 Illustrator 导 PDF/X-4
+          时把隐藏图层写成 OFF 状态的 OCG 图层(内容仍在 PDF 内),下游
+          iText 合并丢失 /OCProperties 后标注全部显示。导出路径由"保持
+          隐藏"改为在临时副本上彻底删除:pfStripHiddenForPdf 递归删隐藏
+          图层(含子层)与隐藏对象/组,删前解锁,失败逐项点名并中止,删后
+          无可见对象则中止(空内容守卫);成功数写进结果文案与 pf_pdf_diag。
+          导出后 pfPdfHasOffOcg 分块自检非空 OFF OCG 列表并告警。
+          确认框/动作预览同步;版本号 JS_BUILD 20261231-10 /
+          PF_BUILD=JSX_BUILD 8.35,缓存戳 20261231j。
+v8.34 新增: 导出栏复选框「保留 AI 编辑功能」(默认不勾,持久化 pf_keepEdit)。
+          PDF/X 标准禁止嵌入 AI 私有数据,故勾选时自动切标准 PDF
+          (PDFXStandard.PDFXNONE + preserveEditability=true),不勾维持
+          PDF/X-4 + preserveEditability=false;确认框/结果文案点名标准变化
+          与体积增大。导出栏改三行布局(预览 / 两复选 / 全宽按钮)。
+          pfOneClickPdf 新增第 7 参 keepEdit,诊断记 std/editable。
+          版本号 JS_BUILD 20261231-9 / PF_BUILD=JSX_BUILD 8.34,
+          缓存戳 20261231i。
+v8.33 布局: 导出栏 .pdf-bar 改 flex-wrap 两行 —— 动作预览 #pdfPlan 独占首行
+          占满宽度(flex:1 0 100%),复选框与导出按钮排第二行,修复窄面板下
+          预览文字被挤成竖排的问题。
+          版本号 JS_BUILD 20261231-8 / PF_BUILD=JSX_BUILD 8.33,
+          缓存戳 20261231h。
+v8.32 新增: 导出栏独立勾选「导出后关闭原文件」(默认不勾,localStorage
+          持久化 pf_closeOrig)。勾选且导出成功时,在关闭副本并删除临时文件
+          后执行 orig.close(DONOTSAVECHANGES),仅关闭标签页不删磁盘文件;
+          导出失败则不关,保留工作上下文;关闭异常兜底恢复 activeDocument。
+          pfOneClickPdf 新增第 6 参 closeOrig,诊断记 CLOSE_ORIG。
+          版本号 JS_BUILD 20261231-7 / PF_BUILD=JSX_BUILD 8.32,
+          缓存戳 20261231g。
+v8.31 修复: 隐藏图层导出 PDF 时被显示出来 —— 根因是导出副本复用
+          pfOutlineCore(copy, showAll, unlockAll),面板「显示全部」勾选
+          使 layer.visible=true / node.hidden=false,把隐藏层打开了。
+          导出路径改为恒 showAll=false(隐藏内容不进 PDF,无需转曲/嵌入),
+          pfEmbedPdfCore 用 pfBlockInfo 跳过隐藏链接图并计 skippedHidden;
+          确认框/结果文案同步说明「可见文字转曲、隐藏保持隐藏」。
+          版本号 JS_BUILD 20261231-6 / PF_BUILD=JSX_BUILD 8.31,
+          缓存戳 20261231f。
+v8.30 文案/联动: 顶栏勾选提示补全为「③/④/⑤ 决定导出 PDF 动作(转曲 · 嵌入 ·
+          降到 600 DPI)」;修复卡⑤勾选变动未即时刷新导出动作预览的问题
+          (main.js onchange 原只判 idx 2/3,补 idx 4)。
+          版本号 JS_BUILD 20261231-5 / PF_BUILD=JSX_BUILD 8.30,
+          缓存戳 20261231e。
+v8.29 修复: 卡⑤「分辨率」勾选未驱动 PDF 导出降采样 —— 导出动作现由③/④/⑤
+          共同决定(⑤=PDFSaveOptions 三通道 downsampling=600 /
+          ImageThreshold=610 / BICUBICDOWNSAMPLE,与面板「降到 600 DPI」
+          同口径);不勾⑤仍保持不降采样。前端动作预览、确认框与调用参数
+          同步;修正 README 中 doc.duplicate() 旧描述。
+          版本号 JS_BUILD 20261231-4 / PF_BUILD=JSX_BUILD 8.29,
+          缓存戳 20261231d。
+v8.28 修复: 导出 PDF 无文件根因 —— Illustrator Document 无 duplicate() 方法
+          (v8.26/8.27 均在此抛 "orig.duplicate 不是函数")。改为「同目录临时
+          副本 + File.copy + app.open」实现副本执行,同目录保证相对链接路径
+          不失效,finally 关闭副本并删除临时文件、恢复原 activeDocument;
+          新增 orig.saved===false 拦截,避免导出磁盘上的旧版内容。
+          版本号 JS_BUILD 20261231-3 / PF_BUILD=JSX_BUILD 8.28,
+          缓存戳 20261231c。
+v8.27 修复/诊断: 导出 PDF 每步追加写 %TEMP%/pf_pdf_diag.txt(入口/源文件/
+          目标路径/副本/转曲/嵌入/saveAs 参数/结果字节数/异常),便于定位
+          "没看到 PDF" 类问题;saveAs 后校验 dst.exists 与 length,防止
+          空文件被谎报成功;PDF/X-4 保存失败时降级为标准 PDF 重试,并在结果
+          提示中明确点名(不静默)。版本号 JS_BUILD 20261231-2 /
+          PF_BUILD=JSX_BUILD 8.27,缓存戳 20261231b。
+v8.26 新增: 一键导出印刷 PDF —— 顶栏常驻「导出 PDF(-已转曲)」按钮,动作完全由
+          卡片③/④勾选决定(③=文字转曲,④=链接图嵌入,都不勾则按钮禁用)。
+          在 doc.duplicate() 副本上执行,输出原目录「原名-已转曲.pdf」(同名
+          加 _2 序号不覆盖),PDF/X-4 + Acrobat 8 + 不降采样 + 无损压缩 +
+          不保留 AI 编辑能力;副本关闭后恢复原文档为 activeDocument,原文件
+          不动。PDF 交付路径嵌入矢量链接不栅格化(与 pfEmbedAll 口径不同)。
+          抽出 pfOutlineCore 供原一键转曲与导出复用,旧入口行为不变。
+          版本号 JS_BUILD 20261231-1 / PF_BUILD=JSX_BUILD 8.26,
+          缓存戳 20261231a。
 v8.25 修复: 准备阶段 34086ms(占 99.99%)根因 —— pfClearHoverMark 每次检查
           无条件遍历 doc.pageItems 全量 + app.redraw(),即使「悬停色块」开关
           已关。改为缓存色块对象引用 PF_HOVER_OBJ,O(1) remove,无残留时
